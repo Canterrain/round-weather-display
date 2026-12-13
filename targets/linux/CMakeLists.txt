@@ -127,7 +127,20 @@ if(RWD_WITH_DRM)
   list(APPEND LINUX_SOURCES src/backend_drm.c src/input_evdev.c)
 endif()
 
+# strlcpy is in glibc from 2.38 (Trixie); Bookworm has 2.36.
+include(CheckSymbolExists)
+set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+check_symbol_exists(strlcpy "string.h" RWD_HAVE_STRLCPY)
+unset(CMAKE_REQUIRED_DEFINITIONS)
+if(NOT RWD_HAVE_STRLCPY)
+  list(APPEND LINUX_SOURCES src/strlcpy.c)
+endif()
+
 add_executable(round-weather-clock ${SHARED_UI_SOURCES} ${LINUX_SOURCES})
+if(NOT RWD_HAVE_STRLCPY)
+  target_compile_options(round-weather-clock PRIVATE
+    "$<$<COMPILE_LANGUAGE:C>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/compat/rwd_strlcpy.h>")
+endif()
 # compat/ comes first so the ESP-IDF header names resolve to the POSIX shims.
 target_include_directories(round-weather-clock PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/compat
