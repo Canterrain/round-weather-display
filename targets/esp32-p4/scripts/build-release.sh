@@ -11,7 +11,7 @@ set -euo pipefail
 #
 # For a real release, bump the version yourself -- this script doesn't guess
 # at versioning. The project keeps one version across package.json,
-# targets/pi/package.json (+ lockfile) and docs/firmware/manifest.json;
+# targets/linux/CMakeLists.txt and docs/firmware/manifest.json;
 # `npm run test:versions` checks they match.
 # -----------------------------------------------------------------------------
 

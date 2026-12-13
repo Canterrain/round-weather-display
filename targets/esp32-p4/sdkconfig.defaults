@@ -1,5 +1,10 @@
-CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
-CONFIG_ESP32P4_REV_MIN_100=y
+# Target chip, so a fresh build (no sdkconfig yet) does not fall back to esp32.
+CONFIG_IDF_TARGET="esp32p4"
+# Chip revision v3.x (current Waveshare boards ship with v3.2). A v1.x and a
+# v3.x chip cannot share one firmware image; for an old v1.x board set
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y and CONFIG_ESP32P4_REV_MIN_100=y in your
+# local sdkconfig. Needs ESP-IDF v5.5.3 or later.
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 CONFIG_SPIRAM_MODE_HEX=y
@@ -26,6 +31,8 @@ CONFIG_BSP_LCD_TYPE_800_800_3_4_INCH=y
 CONFIG_BSP_LCD_COLOR_FORMAT_RGB565=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_FREERTOS_HZ=1000
+# Radio task keeps its stack in PSRAM (xTaskCreateStatic with a SPIRAM buffer)
+CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
 CONFIG_LV_USE_CLIB_MALLOC=y
 CONFIG_ESP_WIFI_REMOTE_ENABLED=y
 CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y
@@ -60,3 +67,20 @@ CONFIG_LV_FONT_MONTSERRAT_18=y
 CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_FONT_MONTSERRAT_32=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
+# QR code with the web page address (Settings > Web Page)
+CONFIG_LV_USE_QRCODE=y
+# mDNS (http://weerklok-<room>.local/) in PSRAM: its task stack and records
+# would otherwise take internal RAM that the radio's I2S DMA buffers need
+# ("i2s_alloc_dma_desc: allocate DMA buffer failed" when the radio starts).
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+# TLS while the radio plays. The I2S DMA buffers take ~16 KB of DMA-capable
+# internal RAM; the hardware AES engine then cannot get its own DMA bounce
+# buffer ("esp-aes: Failed to allocate memory for start alignment buffer",
+# mbedtls -0x0001) and every HTTPS request fails (weather, https streams).
+# Software AES needs no DMA memory and is fast enough on the P4 for this.
+CONFIG_MBEDTLS_HARDWARE_AES=n
+# TLS record buffers (~20 KB per connection) in PSRAM instead of internal RAM.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# Night shift turns the settings menu amber with an LVGL colour filter.
+CONFIG_LV_USE_COLOR_FILTER=y

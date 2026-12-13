@@ -16,6 +16,8 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "bsp_shims.h"
+#include "night_schedule.h"
 #include "assets/analog_center_cap.h"
 #include "assets/analog_edge_indicator.h"
 #include "assets/analog_hour_hand.h"
@@ -47,6 +49,10 @@
 #include "lvgl.h"
 #include "message_service.h"
 #include "weather_icon_names.h"
+#include "app_ui_alarm.h"
+#include "app_ui_device.h"
+#include "i18n.h"
+#include "audio_alarm.h"
 
 #define ANALOG_CENTER_X (BSP_LCD_H_RES / 2)
 #define ANALOG_CENTER_Y (BSP_LCD_V_RES / 2)
@@ -121,8 +127,10 @@
 #define ANALOG_TEMP_LABEL_EXT_DRAW_MARGIN 200
 #define EDGE_INDICATOR_PULSE_MIN_OPA 184
 #define EDGE_INDICATOR_PULSE_MAX_OPA 255
-#define EDGE_INDICATOR_IMPORTANT_NIGHT_TINT_OPA 66
-#define EDGE_INDICATOR_UNREAD_NIGHT_TINT_OPA 46
+#define EDGE_INDICATOR_IMPORTANT_NIGHT_TINT_OPA LV_OPA_COVER
+#define FADE_IMAGE_MAX 72
+#define NIGHT_TWIN_MAX 8
+#define EDGE_INDICATOR_UNREAD_NIGHT_TINT_OPA LV_OPA_COVER
 #define EDGE_INDICATOR_PULSE_DURATION_MS 900
 /* Unlike ANALOG_FACE_SIZE, nothing here has a rotating-hand pivot calibrated
  * against this value, so it's safe to grow independently of the analog
@@ -228,7 +236,8 @@ typedef enum {
   APP_VIEW_DIGITAL,
   APP_VIEW_FORECAST,
   APP_VIEW_CONDITIONS,
-  APP_VIEW_MESSAGE
+  APP_VIEW_MESSAGE,
+  APP_VIEW_RADIO
 } app_view_mode_t;
 
 typedef struct {
@@ -239,12 +248,12 @@ typedef struct {
   lv_obj_t *conditions_view;
   lv_obj_t *message_view;
   lv_obj_t *gesture_layer;
-  lv_obj_t *night_overlay;
   lv_obj_t *debug_direct_weather_icon;
   lv_obj_t *setup_overlay;
   lv_obj_t *setup_scan_panel;
   lv_obj_t *setup_credentials_panel;
   lv_obj_t *setup_location_panel;
+  lv_obj_t *setup_appearance_panel;
   lv_obj_t *setup_scan_status_label;
   lv_obj_t *setup_network_list;
   lv_obj_t *setup_status_label;
@@ -256,6 +265,7 @@ typedef struct {
   lv_obj_t *setup_device_id_textarea;
   lv_obj_t *setup_keyboard;
   lv_obj_t *setup_message_sharing_button;
+  lv_obj_t *setup_language_button;
   lv_obj_t *setup_face_button;
   lv_obj_t *setup_time_format_button;
   lv_obj_t *setup_leading_zero_button;
@@ -284,6 +294,7 @@ typedef struct {
   lv_obj_t *analog_center_cap;
   lv_obj_t *analog_temp_container;
   lv_obj_t *digital_stage_image;
+  lv_obj_t *volume_arc;
   lv_obj_t *digital_day_label;
   lv_obj_t *digital_date_label;
   lv_obj_t *digital_time_label;
@@ -330,6 +341,15 @@ typedef struct {
   lv_obj_t *analog_weather_indicator;
   lv_obj_t *digital_weather_indicator;
   lv_obj_t *message_stage_image;
+  lv_obj_t *radio_view;
+  lv_obj_t *radio_stage_image;
+  lv_obj_t *radio_title_label;
+  lv_obj_t *radio_status_label;
+  lv_obj_t *radio_button;
+  lv_obj_t *radio_button_label;
+  lv_obj_t *radio_prev_button;
+  lv_obj_t *radio_next_button;
+  lv_obj_t *radio_station_label;
   lv_obj_t *message_face;
   lv_obj_t *message_title_label;
   lv_obj_t *message_card;
@@ -354,6 +374,22 @@ typedef struct {
   bool gesture_tracking;
   bool clock_is_estimated;
   bool night_overlay_active;
+  bool backlight_applied;
+  bool setup_night_valid;
+  uint8_t fade_opa;                 /* 0 = day, 255 = nearly night; 0 at full night */
+  bool fade_filter_valid;
+  uint8_t fade_filter_opa;
+  bool fade_images_tinted;
+  uint8_t fade_image_count;
+  lv_obj_t *fade_images[FADE_IMAGE_MAX];
+  lv_color_t fade_image_recolor[FADE_IMAGE_MAX];
+  lv_opa_t fade_image_recolor_opa[FADE_IMAGE_MAX];
+  uint8_t night_twin_count;
+  lv_obj_t *night_twin_base[NIGHT_TWIN_MAX];
+  lv_obj_t *night_twins[NIGHT_TWIN_MAX];
+  bool night_twin_fades_base[NIGHT_TWIN_MAX];
+  bool setup_night_applied;
+  int backlight_percent;
   bool setup_scan_in_progress;
   bool setup_location_lookup_in_progress;
   bool setup_restart_pending;
@@ -398,6 +434,17 @@ static const char *const MONTH_NAMES[] = {
   "Jan", "Feb", "Mar", "Apr", "May", "Jun",
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 };
+/* "Oct 25" in English, "25 Okt" in Dutch. */
+static void format_short_date(char *out, size_t out_size, int month_index, int day)
+{
+  const char *month = tr(MONTH_NAMES[month_index]);
+  if (i18n_language() == I18N_NL) {
+    snprintf(out, out_size, "%d %s", day, month);
+  } else {
+    snprintf(out, out_size, "%s %d", month, day);
+  }
+}
+
 static const char *const SETUP_KEYBOARD_LOWER_MAP[] = {
   "1#", "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", LV_SYMBOL_BACKSPACE, "\n",
   "ABC", "a", "s", "d", "f", "g", "h", "j", "k", "l", LV_SYMBOL_NEW_LINE, "\n",
@@ -530,14 +577,16 @@ static lv_color_t color_temp(void)
   return lv_color_hex(0xfff1d1);
 }
 
+/* Night palette: no blue at all and little green (amber/red), so the panel
+ * emits as little short-wavelength light as possible at night. */
 static lv_color_t color_night_primary(void)
 {
-  return lv_color_hex(0xecc0c0);
+  return lv_color_hex(0xec4700);
 }
 
 static lv_color_t color_night_muted(void)
 {
-  return lv_color_hex(0xc17a7a);
+  return lv_color_hex(0xc13a00);
 }
 
 static lv_color_t color_success(void)
@@ -573,7 +622,7 @@ static lv_color_t color_alert_soft(void)
 
 static lv_color_t color_night_alert(void)
 {
-  return lv_color_hex(0xec9682);
+  return lv_color_hex(0xff5a00);
 }
 
 static lv_obj_t *app_screen_active(void)
@@ -639,29 +688,6 @@ static int parse_hhmm_minutes(const char *value)
   }
 
   return hours * 60 + minutes;
-}
-
-static bool is_night_shift_active(const device_config_t *config, const struct tm *local_time)
-{
-  if (config == NULL || local_time == NULL || !config->night_shift_enabled) {
-    return false;
-  }
-
-  int start = parse_hhmm_minutes(config->night_shift_start);
-  int end = parse_hhmm_minutes(config->night_shift_end);
-  if (start < 0 || end < 0) {
-    return false;
-  }
-
-  int now_minutes = local_time->tm_hour * 60 + local_time->tm_min;
-  if (start == end) {
-    return true;
-  }
-  if (start < end) {
-    return now_minutes >= start && now_minutes < end;
-  }
-
-  return now_minutes >= start || now_minutes < end;
 }
 
 static void set_label_text(lv_obj_t *label, const char *text)
@@ -761,15 +787,15 @@ static void apply_analog_dial_palette(bool night_active)
     int width = 2;
 
     if ((i % 15) == 0) {
-      color = night_active ? lv_color_hex(0xe0acac) : lv_color_hex(0xf4f8ff);
+      color = night_active ? lv_color_hex(0xe04300) : lv_color_hex(0xf4f8ff);
       opacity = night_active ? 64 : LV_OPA_80;
       width = 4;
     } else if ((i % 5) == 0) {
-      color = night_active ? lv_color_hex(0xd6a0a0) : lv_color_hex(0xffffff);
+      color = night_active ? lv_color_hex(0xd64000) : lv_color_hex(0xffffff);
       opacity = night_active ? 56 : LV_OPA_70;
       width = 4;
     } else {
-      color = night_active ? lv_color_hex(0xc17e7e) : lv_color_hex(0xffffff);
+      color = night_active ? lv_color_hex(0xc13a00) : lv_color_hex(0xffffff);
       opacity = night_active ? 32 : LV_OPA_50;
     }
 
@@ -789,8 +815,8 @@ static void apply_analog_dial_palette(bool night_active)
     lv_obj_set_style_text_color(
       numeral,
       major
-        ? (night_active ? lv_color_hex(0xe1b6b6) : lv_color_hex(0xf4f8ff))
-        : (night_active ? lv_color_hex(0xc69696) : lv_color_hex(0xe0e9f7)),
+        ? (night_active ? lv_color_hex(0xe14400) : lv_color_hex(0xf4f8ff))
+        : (night_active ? lv_color_hex(0xc63b00) : lv_color_hex(0xe0e9f7)),
       0
     );
     lv_obj_set_style_text_opa(numeral, major ? LV_OPA_90 : 76, 0);
@@ -1153,6 +1179,9 @@ static void request_setup_scan(void);
 static void hide_setup_keyboard(void);
 static void open_setup_overlay(void);
 static void apply_view_night_state(bool active);
+static void apply_radio_night_state(bool active);
+static void apply_radio_button_colors(bool on);
+static void refresh_radio_view(void);
 static void apply_conditions_colors(void);
 static void update_weather_indicator_state(void);
 static void update_conditions_view(void);
@@ -1170,6 +1199,10 @@ static void show_setup_credentials_panel(
 );
 static void show_setup_location_panel(bool show_keyboard, const char *status_text);
 static void populate_setup_network_list(void);
+static void set_night_filter_tree(lv_obj_t *obj, bool night);
+static lv_style_t *night_fade_style(void);
+static void set_filter_tree(lv_obj_t *obj, lv_style_t *style, bool on);
+static void apply_night_visuals(void);
 static void refresh_setup_settings_buttons(void);
 static void refresh_message_ui_state(
   const app_message_snapshot_t *snapshot,
@@ -1265,8 +1298,8 @@ static void refresh_setup_settings_buttons(void)
     snprintf(
       text,
       sizeof(text),
-      "Home Screen: %s",
-      strings_equal_ignore_case(s_ui.setup_edit_config.default_clock_face, "analog") ? "Analog" : "Digital"
+      tr("Home Screen: %s"),
+      strings_equal_ignore_case(s_ui.setup_edit_config.default_clock_face, "analog") ? tr("Analog") : tr("Digital")
     );
     set_setup_button_text(s_ui.setup_face_button, text);
   }
@@ -1275,8 +1308,8 @@ static void refresh_setup_settings_buttons(void)
     snprintf(
       text,
       sizeof(text),
-      "Time Format: %s",
-      strings_equal_ignore_case(s_ui.setup_edit_config.time_format, "24") ? "24-hour" : "12-hour"
+      tr("Time Format: %s"),
+      strings_equal_ignore_case(s_ui.setup_edit_config.time_format, "24") ? tr("24-hour") : tr("12-hour")
     );
     set_setup_button_text(s_ui.setup_time_format_button, text);
   }
@@ -1285,8 +1318,8 @@ static void refresh_setup_settings_buttons(void)
     snprintf(
       text,
       sizeof(text),
-      "Leading Zero: %s",
-      s_ui.setup_edit_config.leading_zero_12h ? "On" : "Off"
+      tr("Leading Zero: %s"),
+      s_ui.setup_edit_config.leading_zero_12h ? tr("On") : tr("Off")
     );
     set_setup_button_text(s_ui.setup_leading_zero_button, text);
   }
@@ -1295,8 +1328,8 @@ static void refresh_setup_settings_buttons(void)
     snprintf(
       text,
       sizeof(text),
-      "Units: %s",
-      strings_equal_ignore_case(s_ui.setup_edit_config.units, "metric") ? "Metric" : "Imperial"
+      tr("Units: %s"),
+      strings_equal_ignore_case(s_ui.setup_edit_config.units, "metric") ? tr("Metric") : tr("Imperial")
     );
     set_setup_button_text(s_ui.setup_units_button, text);
   }
@@ -1305,8 +1338,8 @@ static void refresh_setup_settings_buttons(void)
     snprintf(
       text,
       sizeof(text),
-      "Night Shift: %s",
-      s_ui.setup_edit_config.night_shift_enabled ? "On" : "Off"
+      tr("Night Shift: %s"),
+      s_ui.setup_edit_config.night_shift_enabled ? tr("On") : tr("Off")
     );
     set_setup_button_text(s_ui.setup_night_shift_button, text);
   }
@@ -1315,18 +1348,30 @@ static void refresh_setup_settings_buttons(void)
     snprintf(
       text,
       sizeof(text),
-      "House Messages: %s",
-      strings_equal_ignore_case(s_ui.setup_edit_config.message_sharing, "shared") ? "Shared" : "Single"
+      tr("House Messages: %s"),
+      strings_equal_ignore_case(s_ui.setup_edit_config.message_sharing, "shared") ? tr("Shared") : tr("Single")
     );
     set_setup_button_text(s_ui.setup_message_sharing_button, text);
+  }
+
+  if (s_ui.setup_language_button != NULL) {
+    /* The value is always shown in its own language so it can be found again
+     * after an accidental switch. The change applies after Save & Restart. */
+    snprintf(
+      text,
+      sizeof(text),
+      tr("Language: %s"),
+      strings_equal_ignore_case(s_ui.setup_edit_config.language, "nl") ? "Nederlands" : "English"
+    );
+    set_setup_button_text(s_ui.setup_language_button, text);
   }
 }
 
 static const char *default_location_prompt_text(void)
 {
   return s_ui.setup_edit_config.location_ready
-    ? "Update the weather location if you want to move this display."
-    : "Enter a city and state, like Cincinnati, Ohio. We'll fill in timezone and coordinates automatically.";
+    ? tr("Update the weather location if you want to move this display.")
+    : tr("Enter a city and state, like Cincinnati, Ohio. We'll fill in timezone and coordinates automatically.");
 }
 
 static void schedule_setup_restart(void)
@@ -1405,9 +1450,12 @@ static void show_setup_scan_panel(void)
   if (s_ui.setup_location_panel != NULL) {
     lv_obj_add_flag(s_ui.setup_location_panel, LV_OBJ_FLAG_HIDDEN);
   }
+  if (s_ui.setup_appearance_panel != NULL) {
+    lv_obj_add_flag(s_ui.setup_appearance_panel, LV_OBJ_FLAG_HIDDEN);
+  }
 
   if (s_ui.setup_scan_nav_button != NULL) {
-    set_setup_button_text(s_ui.setup_scan_nav_button, s_ui.setup_edit_config.wifi_ready ? "Back" : "Cancel");
+    set_setup_button_text(s_ui.setup_scan_nav_button, s_ui.setup_edit_config.wifi_ready ? tr("Back") : tr("Cancel"));
   }
 
   hide_setup_keyboard();
@@ -1437,6 +1485,9 @@ static void show_setup_credentials_panel(
   if (s_ui.setup_location_panel != NULL) {
     lv_obj_add_flag(s_ui.setup_location_panel, LV_OBJ_FLAG_HIDDEN);
   }
+  if (s_ui.setup_appearance_panel != NULL) {
+    lv_obj_add_flag(s_ui.setup_appearance_panel, LV_OBJ_FLAG_HIDDEN);
+  }
   lv_obj_clear_flag(s_ui.setup_credentials_panel, LV_OBJ_FLAG_HIDDEN);
 
   if (show_keyboard) {
@@ -1457,6 +1508,9 @@ static void show_setup_location_panel(bool show_keyboard, const char *status_tex
   }
   if (s_ui.setup_credentials_panel != NULL) {
     lv_obj_add_flag(s_ui.setup_credentials_panel, LV_OBJ_FLAG_HIDDEN);
+  }
+  if (s_ui.setup_appearance_panel != NULL) {
+    lv_obj_add_flag(s_ui.setup_appearance_panel, LV_OBJ_FLAG_HIDDEN);
   }
 
   if (s_ui.setup_edit_config.location_ready) {
@@ -1503,8 +1557,8 @@ static void setup_network_select_event_cb(lv_event_t *event)
     true,
     network->requires_password,
     network->requires_password
-      ? "Network selected. Enter the password, then save to restart."
-      : "Open network selected. The password can stay blank."
+      ? tr("Network selected. Enter the password, then save to restart.")
+      : tr("Open network selected. The password can stay blank.")
   );
 }
 
@@ -1527,7 +1581,7 @@ static void populate_setup_network_list(void)
       &lv_font_montserrat_18,
       color_text_muted(),
       LV_TEXT_ALIGN_CENTER,
-      "Scanning nearby networks..."
+      tr("Scanning nearby networks...")
     );
     lv_obj_set_width(label, LV_PCT(100));
     return;
@@ -1539,7 +1593,7 @@ static void populate_setup_network_list(void)
       &lv_font_montserrat_18,
       color_text_muted(),
       LV_TEXT_ALIGN_CENTER,
-      "No nearby networks found.\nRefresh the scan or use Manual Network."
+      tr("No nearby networks found.\nRefresh the scan or use Manual Network.")
     );
     lv_obj_set_width(label, LV_PCT(100));
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
@@ -1579,10 +1633,15 @@ static void populate_setup_network_list(void)
       meta_text,
       sizeof(meta_text),
       "%s %ddBm",
-      network->requires_password ? "Secured" : "Open",
+      network->requires_password ? tr("Secured") : tr("Open"),
       network->rssi
     );
     create_label(button, LV_FONT_DEFAULT, color_text_muted(), LV_TEXT_ALIGN_RIGHT, meta_text);
+  }
+
+  set_filter_tree(s_ui.setup_network_list, night_fade_style(), true);
+  if (s_ui.setup_night_valid && s_ui.setup_night_applied) {
+    set_night_filter_tree(s_ui.setup_network_list, true);
   }
 }
 
@@ -1606,15 +1665,15 @@ static void setup_scan_task(void *arg)
       populate_setup_network_list();
 
       if (result_count == 0) {
-        update_setup_scan_status("No nearby networks found yet.", color_text_muted());
+        update_setup_scan_status(tr("No nearby networks found yet."), color_text_muted());
       } else {
-        update_setup_scan_status("Choose your Wi-Fi network, or use Manual Network.", color_text_muted());
+        update_setup_scan_status(tr("Choose your Wi-Fi network, or use Manual Network."), color_text_muted());
       }
     } else {
       char error_text[96];
       s_ui.scan_result_count = 0;
       populate_setup_network_list();
-      snprintf(error_text, sizeof(error_text), "Wi-Fi scan failed: %s", esp_err_to_name(err));
+      snprintf(error_text, sizeof(error_text), tr("Wi-Fi scan failed: %s"), esp_err_to_name(err));
       update_setup_scan_status(error_text, color_warning());
     }
 
@@ -1633,7 +1692,7 @@ static void request_setup_scan(void)
   s_ui.setup_scan_in_progress = true;
   s_ui.scan_result_count = 0;
   memset(s_ui.scan_results, 0, sizeof(s_ui.scan_results));
-  update_setup_scan_status("Scanning nearby networks...", color_text_muted());
+  update_setup_scan_status(tr("Scanning nearby networks..."), color_text_muted());
   populate_setup_network_list();
 
   BaseType_t task_created = xTaskCreate(
@@ -1646,7 +1705,7 @@ static void request_setup_scan(void)
   );
   if (task_created != pdPASS) {
     s_ui.setup_scan_in_progress = false;
-    update_setup_scan_status("Could not start the Wi-Fi scan task.", color_warning());
+    update_setup_scan_status(tr("Could not start the Wi-Fi scan task."), color_warning());
     populate_setup_network_list();
   }
 }
@@ -1687,19 +1746,19 @@ static void setup_location_lookup_task(void *arg)
       if (save_err == ESP_OK) {
         s_ui.config_snapshot = updated;
         s_ui.setup_edit_config = updated;
-        update_setup_location_status("Location saved. Restarting for local weather...", color_success());
+        update_setup_location_status(tr("Location saved. Restarting for local weather..."), color_success());
         schedule_setup_restart();
       } else {
         char error_text[80];
-        snprintf(error_text, sizeof(error_text), "Save failed: %s", esp_err_to_name(save_err));
+        snprintf(error_text, sizeof(error_text), tr("Save failed: %s"), esp_err_to_name(save_err));
         update_setup_location_status(error_text, color_warning());
       }
     } else if (lookup_err == ESP_ERR_NOT_FOUND) {
-      update_setup_location_status("Location not found. Try City, State.", color_warning());
+      update_setup_location_status(tr("Location not found. Try City, State."), color_warning());
       show_setup_keyboard(s_ui.setup_location_textarea);
     } else {
       char error_text[96];
-      snprintf(error_text, sizeof(error_text), "Lookup failed: %s", esp_err_to_name(lookup_err));
+      snprintf(error_text, sizeof(error_text), tr("Lookup failed: %s"), esp_err_to_name(lookup_err));
       update_setup_location_status(error_text, color_warning());
       show_setup_keyboard(s_ui.setup_location_textarea);
     }
@@ -1732,8 +1791,8 @@ static void open_setup_overlay(void)
   lv_obj_move_foreground(s_ui.setup_overlay);
 
   if (!s_ui.config_snapshot.wifi_ready) {
-    update_setup_status("This first pass configures Wi-Fi only.", color_text_muted());
-    update_setup_scan_status("Scanning nearby networks...", color_text_muted());
+    update_setup_status(tr("This first pass configures Wi-Fi only."), color_text_muted());
+    update_setup_scan_status(tr("Scanning nearby networks..."), color_text_muted());
     show_setup_scan_panel();
     request_setup_scan();
     return;
@@ -1827,6 +1886,19 @@ static void setup_message_sharing_toggle_event_cb(lv_event_t *event)
   refresh_setup_settings_buttons();
 }
 
+static void setup_language_toggle_event_cb(lv_event_t *event)
+{
+  (void) event;
+
+  snprintf(
+    s_ui.setup_edit_config.language,
+    sizeof(s_ui.setup_edit_config.language),
+    "%s",
+    strings_equal_ignore_case(s_ui.setup_edit_config.language, "nl") ? "en" : "nl"
+  );
+  refresh_setup_settings_buttons();
+}
+
 static void setup_manual_network_event_cb(lv_event_t *event)
 {
   (void) event;
@@ -1836,7 +1908,7 @@ static void setup_manual_network_event_cb(lv_event_t *event)
     s_ui.setup_edit_config.wifi_password,
     false,
     true,
-    "Enter the network name, then add the password and save to restart."
+    tr("Enter the network name, then add the password and save to restart.")
   );
 }
 
@@ -1882,7 +1954,7 @@ static void setup_save_event_cb(lv_event_t *event)
   const char *ssid = lv_textarea_get_text(s_ui.setup_ssid_textarea);
   const char *password = lv_textarea_get_text(s_ui.setup_password_textarea);
   if (ssid == NULL || ssid[0] == '\0') {
-    update_setup_status("Enter a Wi-Fi network name before saving.", color_warning());
+    update_setup_status(tr("Enter a Wi-Fi network name before saving."), color_warning());
     show_setup_keyboard(s_ui.setup_ssid_textarea);
     return;
   }
@@ -1894,14 +1966,14 @@ static void setup_save_event_cb(lv_event_t *event)
   esp_err_t err = device_config_save(&updated);
   if (err != ESP_OK) {
     char error_text[80];
-    snprintf(error_text, sizeof(error_text), "Save failed: %s", esp_err_to_name(err));
+    snprintf(error_text, sizeof(error_text), tr("Save failed: %s"), esp_err_to_name(err));
     update_setup_status(error_text, color_warning());
     return;
   }
 
   s_ui.config_snapshot = updated;
   s_ui.setup_edit_config = updated;
-  update_setup_status("Saved. Restarting to join Wi-Fi...", color_success());
+  update_setup_status(tr("Saved. Restarting to join Wi-Fi..."), color_success());
   schedule_setup_restart();
 }
 
@@ -1923,7 +1995,7 @@ static void setup_location_save_event_cb(lv_event_t *event)
       && offline_query[0] != '\0'
       && strcmp(offline_query, s_ui.config_snapshot.location) != 0;
     if (location_changed_while_offline || !s_ui.config_snapshot.location_ready) {
-      update_setup_location_status("Wait for Wi-Fi to connect before saving a new location.", color_warning());
+      update_setup_location_status(tr("Wait for Wi-Fi to connect before saving a new location."), color_warning());
       return;
     }
   }
@@ -1934,20 +2006,20 @@ static void setup_location_save_event_cb(lv_event_t *event)
   device_config_t pending_config = s_ui.setup_edit_config;
 
   if (room_name == NULL || room_name[0] == '\0') {
-    update_setup_location_status("Enter a room name before saving.", color_warning());
+    update_setup_location_status(tr("Enter a room name before saving."), color_warning());
     show_setup_keyboard(s_ui.setup_room_name_textarea);
     return;
   }
 
   if (device_id == NULL || device_id[0] == '\0') {
-    update_setup_location_status("Enter a device ID before saving.", color_warning());
+    update_setup_location_status(tr("Enter a device ID before saving."), color_warning());
     show_setup_keyboard(s_ui.setup_device_id_textarea);
     return;
   }
 
   if (strings_equal_ignore_case(pending_config.message_sharing, "shared")
       && strings_equal_ignore_case(device_id, "clock-esp32-p4")) {
-    update_setup_location_status("Set a unique device ID before enabling shared mode.", color_warning());
+    update_setup_location_status(tr("Set a unique device ID before enabling shared mode."), color_warning());
     show_setup_keyboard(s_ui.setup_device_id_textarea);
     return;
   }
@@ -1965,7 +2037,7 @@ static void setup_location_save_event_cb(lv_event_t *event)
 
   if (!location_changed) {
     if ((query == NULL || query[0] == '\0') && !s_ui.config_snapshot.location_ready) {
-      update_setup_location_status("Enter a City, State before saving.", color_warning());
+      update_setup_location_status(tr("Enter a City, State before saving."), color_warning());
       show_setup_keyboard(s_ui.setup_location_textarea);
       return;
     }
@@ -1973,27 +2045,27 @@ static void setup_location_save_event_cb(lv_event_t *event)
     esp_err_t save_err = device_config_save(&pending_config);
     if (save_err != ESP_OK) {
       char error_text[80];
-      snprintf(error_text, sizeof(error_text), "Save failed: %s", esp_err_to_name(save_err));
+      snprintf(error_text, sizeof(error_text), tr("Save failed: %s"), esp_err_to_name(save_err));
       update_setup_location_status(error_text, color_warning());
       return;
     }
 
     s_ui.config_snapshot = pending_config;
     s_ui.setup_edit_config = pending_config;
-    update_setup_location_status("Settings saved. Restarting...", color_success());
+    update_setup_location_status(tr("Settings saved. Restarting..."), color_success());
     schedule_setup_restart();
     return;
   }
 
   if (query == NULL || query[0] == '\0') {
-    update_setup_location_status("Enter a City, State before saving.", color_warning());
+    update_setup_location_status(tr("Enter a City, State before saving."), color_warning());
     show_setup_keyboard(s_ui.setup_location_textarea);
     return;
   }
 
   setup_location_lookup_request_t *request = calloc(1, sizeof(*request));
   if (request == NULL) {
-    update_setup_location_status("Could not start the location lookup.", color_warning());
+    update_setup_location_status(tr("Could not start the location lookup."), color_warning());
     return;
   }
 
@@ -2002,7 +2074,7 @@ static void setup_location_save_event_cb(lv_event_t *event)
 
   s_ui.setup_location_lookup_in_progress = true;
   hide_setup_keyboard();
-  update_setup_location_status("Looking up your location...", color_text_muted());
+  update_setup_location_status(tr("Looking up your location..."), color_text_muted());
 
   BaseType_t task_created = xTaskCreate(
     setup_location_lookup_task,
@@ -2015,7 +2087,7 @@ static void setup_location_save_event_cb(lv_event_t *event)
   if (task_created != pdPASS) {
     s_ui.setup_location_lookup_in_progress = false;
     free(request);
-    update_setup_location_status("Could not start the location lookup.", color_warning());
+    update_setup_location_status(tr("Could not start the location lookup."), color_warning());
   }
 }
 
@@ -2049,14 +2121,14 @@ static void update_setup_prompt(const device_config_t *config)
   }
 
   if (!config->wifi_ready) {
-    set_setup_button_text(s_ui.setup_prompt_button, "Set Up Wi-Fi");
+    set_setup_button_text(s_ui.setup_prompt_button, tr("Set Up Wi-Fi"));
     lv_obj_clear_flag(s_ui.setup_prompt_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_ui.setup_settings_button, LV_OBJ_FLAG_HIDDEN);
     return;
   }
 
   if (!config->location_ready) {
-    set_setup_button_text(s_ui.setup_prompt_button, "Set Location");
+    set_setup_button_text(s_ui.setup_prompt_button, tr("Set Location"));
     lv_obj_clear_flag(s_ui.setup_prompt_button, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_ui.setup_settings_button, LV_OBJ_FLAG_HIDDEN);
     return;
@@ -2126,11 +2198,11 @@ static time_t resolve_display_time(const device_config_t *config, uint32_t uptim
 
 static void update_pending_weather_labels(bool location_ready)
 {
-  const char *summary = location_ready ? "Loading Weather" : "Set Location";
-  const char *detail = location_ready ? "Please wait" : "Save City/State";
-  const char *forecast_summary = location_ready ? "Updating..." : "Finish setup";
+  const char *summary = location_ready ? tr("Loading Weather") : tr("Set Location");
+  const char *detail = location_ready ? tr("Please wait") : tr("Save City/State");
+  const char *forecast_summary = location_ready ? tr("Updating...") : tr("Finish setup");
   const char *pending_temp = "--";
-  const char *pending_range = location_ready ? "Please wait" : "Local weather off";
+  const char *pending_range = location_ready ? tr("Please wait") : tr("Local weather off");
   const lv_image_dsc_t *fallback_icon = weather_icon_image_for_name(weather_icon_fallback_name());
 
   if (s_ui.analog_summary_label != NULL) {
@@ -2160,7 +2232,7 @@ static void update_pending_weather_labels(bool location_ready)
     }
   }
 
-  set_label_text(s_ui.forecast_tomorrow_day_label, "Tomorrow");
+  set_label_text(s_ui.forecast_tomorrow_day_label, tr("Tomorrow"));
   if (s_ui.forecast_tomorrow_summary_label != NULL) {
     set_label_text(s_ui.forecast_tomorrow_summary_label, forecast_summary);
   }
@@ -2194,22 +2266,8 @@ static void refresh_forecast_labels(time_t display_time)
       s_ui.forecast_labels[i],
       sizeof(s_ui.forecast_labels[i]),
       "%s",
-      WEEKDAY_SHORT[label_time.tm_wday]
+      tr(WEEKDAY_SHORT[label_time.tm_wday])
     );
-  }
-}
-
-static void update_night_overlay_visibility(void)
-{
-  if (s_ui.night_overlay == NULL) {
-    return;
-  }
-
-  bool show_overlay = s_ui.night_overlay_active && s_ui.current_view == APP_VIEW_MESSAGE;
-  if (show_overlay) {
-    lv_obj_clear_flag(s_ui.night_overlay, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    lv_obj_add_flag(s_ui.night_overlay, LV_OBJ_FLAG_HIDDEN);
   }
 }
 
@@ -2260,20 +2318,20 @@ static void apply_analog_night_state(bool active)
   }
 
   if (s_ui.analog_hour_asset != NULL) {
-    apply_image_night_tint(s_ui.analog_hour_asset, active, lv_color_hex(0xecc0c0), LV_OPA_80);
+    apply_image_night_tint(s_ui.analog_hour_asset, active, color_night_primary(), LV_OPA_COVER);
   }
 
   if (s_ui.analog_minute_asset != NULL) {
-    apply_image_night_tint(s_ui.analog_minute_asset, active, lv_color_hex(0xecc0c0), LV_OPA_80);
+    apply_image_night_tint(s_ui.analog_minute_asset, active, color_night_primary(), LV_OPA_COVER);
   }
 
   if (s_ui.second_hand != NULL) {
-    apply_image_night_tint(s_ui.second_hand, active, lv_color_hex(0xbb8484), LV_OPA_60);
+    apply_image_night_tint(s_ui.second_hand, active, lv_color_hex(0xbb3800), LV_OPA_COVER);
     lv_obj_set_style_opa(s_ui.second_hand, active ? LV_OPA_80 : LV_OPA_COVER, 0);
   }
 
   if (s_ui.analog_center_cap != NULL) {
-    apply_image_night_tint(s_ui.analog_center_cap, active, lv_color_hex(0xd6aaaa), LV_OPA_30);
+    apply_image_night_tint(s_ui.analog_center_cap, active, lv_color_hex(0x5a1b00), LV_OPA_COVER);
   }
 }
 
@@ -2299,36 +2357,44 @@ static void apply_digital_night_state(bool active)
     lv_obj_set_style_text_color(s_ui.digital_meridiem_label, active ? color_night_muted() : color_accent(), 0);
   }
 
-  if (s_ui.digital_current_panel != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_current_panel, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_current_panel, LV_OBJ_FLAG_HIDDEN);
+  /* The weather block stays visible at night, recoloured amber. */
+  if (s_ui.digital_temp_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.digital_temp_label, active ? color_night_primary() : color_text_primary(), 0);
+  }
+
+  if (s_ui.digital_summary_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.digital_summary_label, active ? color_night_primary() : color_text_primary(), 0);
+  }
+
+  if (s_ui.digital_high_low_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.digital_high_low_label, active ? color_night_muted() : color_digital_accent(), 0);
+  }
+
+  lv_obj_t *const dividers[] = { s_ui.digital_divider_top, s_ui.digital_divider_bottom };
+  for (size_t i = 0; i < sizeof(dividers) / sizeof(dividers[0]); ++i) {
+    if (dividers[i] != NULL) {
+      lv_obj_set_style_bg_color(dividers[i], active ? color_night_muted() : lv_color_hex(0x82cbff), 0);
     }
   }
 
-  if (s_ui.digital_divider_top != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_divider_top, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_divider_top, LV_OBJ_FLAG_HIDDEN);
-    }
-  }
+  apply_image_night_tint(s_ui.digital_current_icon, active, lv_color_hex(0xb03500), LV_OPA_COVER);
 
-  if (s_ui.digital_divider_bottom != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_divider_bottom, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_divider_bottom, LV_OBJ_FLAG_HIDDEN);
+  for (int i = 0; i < DAY_COUNT; ++i) {
+    if (s_ui.digital_forecast_day_labels[i] != NULL) {
+      lv_obj_set_style_text_color(
+        s_ui.digital_forecast_day_labels[i],
+        active ? color_night_muted() : color_digital_accent(),
+        0
+      );
     }
-  }
-
-  if (s_ui.digital_forecast_container != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_forecast_container, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_forecast_container, LV_OBJ_FLAG_HIDDEN);
+    if (s_ui.digital_forecast_temp_labels[i] != NULL) {
+      lv_obj_set_style_text_color(
+        s_ui.digital_forecast_temp_labels[i],
+        active ? color_night_primary() : color_text_primary(),
+        0
+      );
     }
+    apply_image_night_tint(s_ui.digital_forecast_icons[i], active, lv_color_hex(0xb03500), LV_OPA_COVER);
   }
 }
 
@@ -2354,7 +2420,7 @@ static void apply_forecast_night_state(bool active)
   }
 
   if (s_ui.forecast_tomorrow_icon != NULL) {
-    apply_image_night_tint(s_ui.forecast_tomorrow_icon, active, lv_color_hex(0xb06b6b), LV_OPA_40);
+    apply_image_night_tint(s_ui.forecast_tomorrow_icon, active, lv_color_hex(0xb03500), LV_OPA_COVER);
     lv_obj_set_style_opa(s_ui.forecast_tomorrow_icon, active ? LV_OPA_80 : LV_OPA_COVER, 0);
   }
 
@@ -2376,7 +2442,7 @@ static void apply_forecast_night_state(bool active)
     }
 
     if (s_ui.forecast_row_icons[i] != NULL) {
-      apply_image_night_tint(s_ui.forecast_row_icons[i], active, lv_color_hex(0xb06b6b), LV_OPA_40);
+      apply_image_night_tint(s_ui.forecast_row_icons[i], active, lv_color_hex(0xb03500), LV_OPA_COVER);
       lv_obj_set_style_opa(s_ui.forecast_row_icons[i], active ? LV_OPA_80 : LV_OPA_COVER, 0);
     }
   }
@@ -2402,7 +2468,7 @@ static void apply_edge_indicator_state(lv_obj_t *indicator, bool visible, bool i
     apply_image_night_tint(
       indicator,
       night_active,
-      lv_color_hex(0xd9a0a0),
+      lv_color_hex(0xd94100),
       EDGE_INDICATOR_IMPORTANT_NIGHT_TINT_OPA
     );
     lv_obj_set_style_opa(indicator, EDGE_INDICATOR_PULSE_MIN_OPA, 0);
@@ -2413,7 +2479,7 @@ static void apply_edge_indicator_state(lv_obj_t *indicator, bool visible, bool i
   apply_image_night_tint(
     indicator,
     night_active,
-    lv_color_hex(0xbf8888),
+    lv_color_hex(0xbf3900),
     EDGE_INDICATOR_UNREAD_NIGHT_TINT_OPA
   );
   lv_obj_set_style_opa(indicator, night_active ? LV_OPA_80 : LV_OPA_COVER, 0);
@@ -2481,17 +2547,248 @@ static void apply_status_night_state(bool active)
   }
 }
 
+#if !LV_USE_COLOR_FILTER
+#error "Night shift needs LVGL's colour filter: LV_USE_COLOR_FILTER=1 is set in targets/esp32-p4/CMakeLists.txt."
+#endif
+
+/* The settings menu has dozens of hand-coloured parts plus the keyboard's
+ * theme colours, so rather than giving each a night colour it gets one
+ * colour filter that maps every colour to amber of the same brightness. */
+static lv_color_t amber_of(lv_color_t color)
+{
+  uint8_t level = color.red;
+  if (color.green > level) level = color.green;
+  if (color.blue > level) level = color.blue;
+  return lv_color_make((uint8_t) ((level * 93) / 100), (uint8_t) ((level * 28) / 100), 0);
+}
+
+static lv_color_t night_amber_filter_cb(const lv_color_filter_dsc_t *dsc, lv_color_t color, lv_opa_t opa)
+{
+  (void) dsc;
+  (void) opa;
+  return amber_of(color);
+}
+
+/* Evening/morning transition: the day palette slides towards amber of the
+ * same brightness; the style's filter opa is the progress. */
+static lv_color_t night_fade_filter_cb(const lv_color_filter_dsc_t *dsc, lv_color_t color, lv_opa_t opa)
+{
+  (void) dsc;
+  return lv_color_mix(amber_of(color), color, opa);
+}
+
+static lv_style_t *make_filter_style(lv_style_t *style, lv_color_filter_dsc_t *filter, lv_color_filter_cb_t cb, lv_opa_t opa)
+{
+  lv_color_filter_dsc_init(filter, cb);
+  lv_style_init(style);
+  lv_style_set_color_filter_dsc(style, filter);
+  lv_style_set_color_filter_opa(style, opa);
+  return style;
+}
+
+static lv_style_t *night_filter_style(void)
+{
+  static lv_style_t style;
+  static lv_color_filter_dsc_t filter;
+  static lv_style_t *ready = NULL;
+  if (ready == NULL) {
+    ready = make_filter_style(&style, &filter, night_amber_filter_cb, LV_OPA_COVER);
+  }
+  return ready;
+}
+
+static lv_style_t *night_fade_style(void)
+{
+  static lv_style_t style;
+  static lv_color_filter_dsc_t filter;
+  static lv_style_t *ready = NULL;
+  if (ready == NULL) {
+    /* opa 0: the filter is skipped entirely until a transition starts. */
+    ready = make_filter_style(&style, &filter, night_fade_filter_cb, LV_OPA_TRANSP);
+  }
+  return ready;
+}
+
+static void set_filter_tree(lv_obj_t *obj, lv_style_t *style, bool on)
+{
+  if (obj == NULL) {
+    return;
+  }
+
+  /* Styles match one part exactly, so every part that draws gets it. */
+  static const lv_part_t parts[] = {
+    LV_PART_MAIN, LV_PART_SCROLLBAR, LV_PART_INDICATOR, LV_PART_KNOB,
+    LV_PART_SELECTED, LV_PART_ITEMS, LV_PART_CURSOR,
+  };
+  /* Labels and images (most of the tree) only draw their main part. */
+  size_t part_count = (lv_obj_check_type(obj, &lv_label_class) || lv_obj_check_type(obj, &lv_image_class))
+    ? 1
+    : sizeof(parts) / sizeof(parts[0]);
+  for (size_t i = 0; i < part_count; ++i) {
+    lv_obj_remove_style(obj, style, parts[i]);
+    if (on) {
+      lv_obj_add_style(obj, style, parts[i]);
+    }
+  }
+
+  uint32_t count = lv_obj_get_child_count(obj);
+  for (uint32_t i = 0; i < count; ++i) {
+    set_filter_tree(lv_obj_get_child(obj, (int32_t) i), style, on);
+  }
+}
+
+static void set_night_filter_tree(lv_obj_t *obj, bool night)
+{
+  set_filter_tree(obj, night_filter_style(), night);
+}
+
+/* Full-screen backdrops (stage discs, forecast frame) cross-fade into their
+ * night artwork through a twin image on top whose opacity follows the fade. */
+/* fade_base: for translucent artwork, also fade the day version out so the
+ * two don't stack; opaque backdrops keep the base fully drawn underneath. */
+static void add_night_twin(lv_obj_t *base, const void *night_src, lv_align_t align, int32_t x, int32_t y, bool fade_base)
+{
+  if (base == NULL || s_ui.night_twin_count >= NIGHT_TWIN_MAX) {
+    return;
+  }
+  lv_obj_t *twin = lv_image_create(lv_obj_get_parent(base));
+  lv_image_set_src(twin, night_src);
+  lv_obj_align(twin, align, x, y);
+  lv_obj_move_to_index(twin, lv_obj_get_index(base) + 1);
+  lv_obj_remove_flag(twin, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(twin, LV_OBJ_FLAG_HIDDEN);
+  s_ui.night_twin_base[s_ui.night_twin_count] = base;
+  s_ui.night_twins[s_ui.night_twin_count] = twin;
+  s_ui.night_twin_fades_base[s_ui.night_twin_count] = fade_base;
+  s_ui.night_twin_count++;
+}
+
+static bool is_night_twin_or_base(const lv_obj_t *obj)
+{
+  for (uint8_t i = 0; i < s_ui.night_twin_count; ++i) {
+    if (obj == s_ui.night_twins[i] || obj == s_ui.night_twin_base[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Other images (hands, weather icons, indicators) are tinted towards amber
+ * during the transition. A8 masks already recoloured at full opacity are
+ * coloured by the filter instead, so they are skipped. */
+static void collect_fade_images(lv_obj_t *obj)
+{
+  if (obj == NULL) {
+    return;
+  }
+  if (lv_obj_check_type(obj, &lv_image_class)
+      && !is_night_twin_or_base(obj)
+      && lv_obj_get_style_image_recolor_opa(obj, LV_PART_MAIN) < LV_OPA_COVER
+      && s_ui.fade_image_count < FADE_IMAGE_MAX) {
+    uint8_t n = s_ui.fade_image_count++;
+    s_ui.fade_images[n] = obj;
+    s_ui.fade_image_recolor[n] = lv_obj_get_style_image_recolor(obj, LV_PART_MAIN);
+    s_ui.fade_image_recolor_opa[n] = lv_obj_get_style_image_recolor_opa(obj, LV_PART_MAIN);
+  }
+  uint32_t count = lv_obj_get_child_count(obj);
+  for (uint32_t i = 0; i < count; ++i) {
+    collect_fade_images(lv_obj_get_child(obj, (int32_t) i));
+  }
+}
+
+static void setup_night_fade(void)
+{
+  add_night_twin(s_ui.analog_stage_image, &analog_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(s_ui.digital_stage_image, &digital_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(s_ui.forecast_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(
+    s_ui.forecast_tomorrow_frame, &forecast_tomorrow_frame_night, LV_ALIGN_TOP_MID, 0, FORECAST_TOMORROW_FRAME_TOP, true
+  );
+  add_night_twin(s_ui.conditions_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(s_ui.message_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(s_ui.radio_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  collect_fade_images(s_ui.stage);
+  set_filter_tree(s_ui.stage, night_fade_style(), true);
+}
+
+static void apply_night_fade(uint8_t opa)
+{
+  if (!s_ui.fade_filter_valid || s_ui.fade_filter_opa != opa) {
+    lv_style_set_color_filter_opa(night_fade_style(), opa);
+    lv_obj_report_style_change(night_fade_style());
+    s_ui.fade_filter_valid = true;
+    s_ui.fade_filter_opa = opa;
+  }
+
+  for (uint8_t i = 0; i < s_ui.night_twin_count; ++i) {
+    if (opa > 0) {
+      lv_obj_set_style_opa(s_ui.night_twins[i], opa, 0);
+      lv_obj_remove_flag(s_ui.night_twins[i], LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(s_ui.night_twins[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_ui.night_twin_fades_base[i]) {
+      lv_obj_set_style_opa(s_ui.night_twin_base[i], (lv_opa_t) (LV_OPA_COVER - opa), 0);
+    }
+  }
+
+  if (opa > 0) {
+    for (uint8_t i = 0; i < s_ui.fade_image_count; ++i) {
+      lv_obj_set_style_image_recolor(s_ui.fade_images[i], lv_color_hex(0xd04000), 0);
+      lv_obj_set_style_image_recolor_opa(s_ui.fade_images[i], opa, 0);
+    }
+    s_ui.fade_images_tinted = true;
+  }
+}
+
+/* Undo the transition tint before the night/day palette is applied, so the
+ * palette's own image tints are what remains. */
+static void clear_night_fade_images(void)
+{
+  if (!s_ui.fade_images_tinted) {
+    return;
+  }
+  for (uint8_t i = 0; i < s_ui.fade_image_count; ++i) {
+    lv_obj_set_style_image_recolor(s_ui.fade_images[i], s_ui.fade_image_recolor[i], 0);
+    lv_obj_set_style_image_recolor_opa(s_ui.fade_images[i], s_ui.fade_image_recolor_opa[i], 0);
+  }
+  s_ui.fade_images_tinted = false;
+}
+
+/* Everything the night level drives on screen, in the order that keeps the
+ * palette's own tints intact. */
+static void apply_night_visuals(void)
+{
+  if (s_ui.fade_opa == 0) {
+    clear_night_fade_images();
+  }
+  apply_view_night_state(s_ui.night_overlay_active);
+  apply_night_fade(s_ui.fade_opa);
+}
+
+static void apply_setup_night_state(bool active)
+{
+  if (s_ui.setup_overlay == NULL || (s_ui.setup_night_valid && s_ui.setup_night_applied == active)) {
+    return;
+  }
+  set_night_filter_tree(s_ui.setup_overlay, active);
+  s_ui.setup_night_valid = true;
+  s_ui.setup_night_applied = active;
+}
+
 static void apply_view_night_state(bool active)
 {
+  apply_setup_night_state(active);
+  volume_arc_set_night(s_ui.volume_arc, active);
   apply_analog_night_state(active);
   apply_digital_night_state(active);
   apply_forecast_night_state(active);
   apply_message_night_state(active);
+  apply_radio_night_state(active);
   apply_status_night_state(active);
   apply_conditions_colors();
   update_message_indicator_state();
   update_weather_indicator_state();
-  update_night_overlay_visibility();
 }
 
 static void set_view_mode(app_view_mode_t next_view)
@@ -2519,6 +2816,12 @@ static void set_view_mode(app_view_mode_t next_view)
     }
   }
 
+  if (s_ui.volume_arc != NULL) {
+    /* Part of the ring on every page. */
+    lv_arc_set_value(s_ui.volume_arc, audio_alarm_get_volume());   /* stored volume may load after the UI is built */
+    lv_obj_clear_flag(s_ui.volume_arc, LV_OBJ_FLAG_HIDDEN);
+  }
+
   if (s_ui.forecast_view != NULL) {
     if (next_view == APP_VIEW_FORECAST) {
       lv_obj_clear_flag(s_ui.forecast_view, LV_OBJ_FLAG_HIDDEN);
@@ -2543,6 +2846,15 @@ static void set_view_mode(app_view_mode_t next_view)
     }
   }
 
+  if (s_ui.radio_view != NULL) {
+    if (next_view == APP_VIEW_RADIO) {
+      refresh_radio_view();
+      lv_obj_clear_flag(s_ui.radio_view, LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(s_ui.radio_view, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
+
   if (s_ui.status_stack != NULL) {
     if (next_view == APP_VIEW_MESSAGE) {
       lv_obj_add_flag(s_ui.status_stack, LV_OBJ_FLAG_HIDDEN);
@@ -2551,7 +2863,7 @@ static void set_view_mode(app_view_mode_t next_view)
     }
   }
 
-  apply_view_night_state(s_ui.night_overlay_active);
+  apply_night_visuals();
 }
 
 /* During a storm alert, conditions jumps ahead of the forecast so one swipe
@@ -2602,11 +2914,17 @@ static void handle_swipe(int delta_x, int delta_y)
 
     int row_index = weather_row_index(s_ui.current_view);
     if (row_index >= 0) {
-      if (delta_x < 0 && row_index == 0) {
-        set_view_mode(s_ui.weather_row[1]);
+      if (delta_x < 0) {
+        /* home -> weather row (2 pages) -> radio: scroll left to reach it */
+        set_view_mode(row_index == 0 ? s_ui.weather_row[1] : APP_VIEW_RADIO);
       } else if (delta_x > 0) {
         set_view_mode(row_index == 0 ? s_ui.last_home_view : s_ui.weather_row[0]);
       }
+      return;
+    }
+
+    if (s_ui.current_view == APP_VIEW_RADIO && delta_x > 0) {
+      set_view_mode(s_ui.weather_row[1]);
       return;
     }
 
@@ -3009,7 +3327,7 @@ static void build_forecast_view(lv_obj_t *parent)
   lv_obj_align(s_ui.forecast_tomorrow_frame, LV_ALIGN_TOP_MID, 0, FORECAST_TOMORROW_FRAME_TOP);
 
   s_ui.forecast_tomorrow_day_label = create_label(
-    forecast_face, &lv_font_montserrat_24, color_text_primary(), LV_TEXT_ALIGN_CENTER, "Tomorrow"
+    forecast_face, &lv_font_montserrat_24, color_text_primary(), LV_TEXT_ALIGN_CENTER, tr("Tomorrow")
   );
   lv_obj_set_width(s_ui.forecast_tomorrow_day_label, LV_PCT(100));
   lv_obj_align(s_ui.forecast_tomorrow_day_label, LV_ALIGN_TOP_MID, 0, FORECAST_TOMORROW_LABEL_TOP);
@@ -3234,7 +3552,7 @@ static void build_conditions_view(lv_obj_t *parent)
   s_ui.conditions_headline = create_conditions_arc_label(
     face, &s_headline_arc, &lv_font_montserrat_32, color_text_primary(), COND_HEADLINE_RADIUS
   );
-  set_conditions_arc_text(s_ui.conditions_headline, "Checking the weather...", &lv_font_montserrat_32);
+  set_conditions_arc_text(s_ui.conditions_headline, tr("Checking the weather..."), &lv_font_montserrat_32);
   s_ui.conditions_detail = create_conditions_arc_label(
     face, &s_detail_arc, &lv_font_montserrat_18, lv_color_hex(0xebf2ff), COND_DETAIL_RADIUS
   );
@@ -3289,7 +3607,7 @@ static void build_conditions_view(lv_obj_t *parent)
     s_ui.conditions_ticks[tick++] = line;
   }
 
-  static const char *const CARDINAL_TEXT[4] = {"N", "E", "S", "W"};
+  const char *const CARDINAL_TEXT[4] = {tr("N"), tr("E"), tr("S"), tr("W")};
   for (int i = 0; i < 4; ++i) {
     double rad = i * 90 * M_PI / 180.0;
     double r = 148 * COND_DIAL_SCALE;
@@ -3368,7 +3686,7 @@ static void build_conditions_view(lv_obj_t *parent)
   lv_obj_set_flex_flow(columns, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(columns, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
 
-  static const char *const COLUMN_LABELS[COND_COLUMN_COUNT] = {"WIND", "PRESSURE", "RAIN"};
+  const char *const COLUMN_LABELS[COND_COLUMN_COUNT] = {tr("WIND"), tr("PRESSURE"), tr("RAIN")};
   const lv_image_dsc_t *column_icons[COND_COLUMN_COUNT] = {
     &conditions_icon_wind, &conditions_icon_pressure, &conditions_icon_rain
   };
@@ -3428,7 +3746,7 @@ static void build_message_view(lv_obj_t *parent)
   clear_container_chrome(s_ui.message_face);
 
   s_ui.message_title_label = create_label(
-    s_ui.message_face, &lv_font_montserrat_32, color_text_primary(), LV_TEXT_ALIGN_CENTER, "Message"
+    s_ui.message_face, &lv_font_montserrat_32, color_text_primary(), LV_TEXT_ALIGN_CENTER, tr("Message")
   );
   lv_obj_set_width(s_ui.message_title_label, LV_PCT(100));
   lv_obj_align(s_ui.message_title_label, LV_ALIGN_TOP_MID, 0, 138);
@@ -3461,13 +3779,13 @@ static void build_message_view(lv_obj_t *parent)
   lv_obj_set_width(s_ui.message_meta_label, LV_PCT(100));
 
   s_ui.message_dismiss_label = create_label(
-    s_ui.message_card, &lv_font_montserrat_18, color_text_subtle(), LV_TEXT_ALIGN_CENTER, "Tap to dismiss"
+    s_ui.message_card, &lv_font_montserrat_18, color_text_subtle(), LV_TEXT_ALIGN_CENTER, tr("Tap to dismiss")
   );
   lv_obj_set_width(s_ui.message_dismiss_label, LV_PCT(100));
   lv_obj_set_style_text_letter_space(s_ui.message_dismiss_label, 1, 0);
 
   s_ui.message_empty_label = create_label(
-    s_ui.message_face, &lv_font_montserrat_48, color_text_muted(), LV_TEXT_ALIGN_CENTER, "No messages"
+    s_ui.message_face, &lv_font_montserrat_48, color_text_muted(), LV_TEXT_ALIGN_CENTER, tr("No messages")
   );
   lv_obj_set_width(s_ui.message_empty_label, 420);
   lv_obj_align(s_ui.message_empty_label, LV_ALIGN_TOP_MID, 0, 318);
@@ -3505,7 +3823,7 @@ static void build_status_stack(lv_obj_t *parent)
 
   s_ui.setup_prompt_button = create_setup_button(
     s_ui.status_stack,
-    "Set Up Wi-Fi",
+    tr("Set Up Wi-Fi"),
     lv_color_hex(0x245289),
     color_accent(),
     setup_prompt_event_cb
@@ -3515,7 +3833,7 @@ static void build_status_stack(lv_obj_t *parent)
 
   s_ui.setup_settings_button = create_setup_button(
     s_ui.status_stack,
-    "Settings",
+    tr("Settings"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_prompt_event_cb
@@ -3537,19 +3855,245 @@ static void build_gesture_layer(lv_obj_t *parent)
   lv_obj_add_event_cb(s_ui.gesture_layer, gesture_layer_event_cb, LV_EVENT_PRESS_LOST, NULL);
 }
 
-static void build_night_overlay(lv_obj_t *parent)
+/* ---- Radio page ----------------------------------------------------------
+ * Right end of the swipe row: home -> forecast/conditions -> radio. It is the
+ * only page that is deliberately reached by scrolling, so the radio never
+ * starts by accident. The page sits above the gesture layer (so its button
+ * gets touches) but is itself not clickable, so swipes on empty areas still
+ * reach the gesture layer and navigate back. */
+static void apply_radio_night_state(bool active)
 {
-  s_ui.night_overlay = lv_obj_create(parent);
-  lv_obj_set_size(s_ui.night_overlay, LV_PCT(100), LV_PCT(100));
-  lv_obj_set_style_bg_color(s_ui.night_overlay, lv_color_hex(0x6b0909), 0);
-  lv_obj_set_style_bg_opa(s_ui.night_overlay, LV_OPA_30, 0);
-  lv_obj_set_style_border_width(s_ui.night_overlay, 0, 0);
-  lv_obj_add_flag(s_ui.night_overlay, LV_OBJ_FLAG_HIDDEN);
+  if (s_ui.radio_stage_image != NULL) {
+    lv_image_set_src(s_ui.radio_stage_image, active ? &round_stage_night : &round_stage_day);
+  }
+  if (s_ui.radio_title_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.radio_title_label, active ? color_night_primary() : color_text_primary(), 0);
+  }
+  if (s_ui.radio_status_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.radio_status_label, active ? color_night_primary() : color_digital_accent(), 0);
+  }
+  if (s_ui.radio_station_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.radio_station_label, active ? color_night_primary() : color_text_muted(), 0);
+  }
+  const radio_state_t state = audio_radio_get_state();
+  apply_radio_button_colors(state == RADIO_STATE_CONNECTING || state == RADIO_STATE_PLAYING);
+}
+
+static void apply_radio_button_colors(bool on)
+{
+  const bool night = s_ui.night_overlay_active;
+  lv_color_t main_bg = night
+    ? (on ? lv_color_hex(0x5a1000) : lv_color_hex(0x4a1800))
+    : (on ? lv_color_hex(0xa33a3a) : lv_color_hex(0x1f6fb5));
+  lv_color_t step_bg = night ? lv_color_hex(0x240a00) : lv_color_hex(0x17263b);
+  lv_color_t text = night ? color_night_primary() : lv_color_white();
+
+  if (s_ui.radio_button != NULL) {
+    lv_obj_set_style_bg_color(s_ui.radio_button, main_bg, 0);
+  }
+  if (s_ui.radio_button_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.radio_button_label, text, 0);
+  }
+
+  lv_obj_t *const steps[] = { s_ui.radio_prev_button, s_ui.radio_next_button };
+  for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+    if (steps[i] == NULL) {
+      continue;
+    }
+    lv_obj_set_style_bg_color(steps[i], step_bg, 0);
+    lv_obj_t *label = lv_obj_get_child(steps[i], 0);
+    if (label != NULL) {
+      lv_obj_set_style_text_color(label, text, 0);
+    }
+  }
+}
+
+static void refresh_radio_view(void)
+{
+  if (s_ui.radio_button == NULL) {
+    return;
+  }
+
+  const radio_state_t state = audio_radio_get_state();
+  const bool on = state == RADIO_STATE_CONNECTING || state == RADIO_STATE_PLAYING;
+  const bool alarm_owns_audio = audio_alarm_is_ringing();
+
+  const char *status = tr("Off");
+  if (alarm_owns_audio) {
+    status = tr("Alarm is ringing");
+  } else if (state == RADIO_STATE_CONNECTING) {
+    status = tr("Connecting...");
+  } else if (state == RADIO_STATE_PLAYING) {
+    status = tr("Playing");
+  } else if (state == RADIO_STATE_FAILED) {
+    status = tr("Stream unavailable");
+  } else if (state == RADIO_STATE_AUDIO_FAILED) {
+    status = tr("Audio unavailable");
+  }
+  set_label_text(s_ui.radio_status_label, status);
+  set_label_text(s_ui.radio_button_label, on ? tr("Stop") : tr("Start"));
+  apply_radio_button_colors(on);
+
+  const size_t station_index = audio_radio_get_station();
+  radio_station_t station;
+  if (audio_radio_station(station_index, &station)) {
+    char text[48];
+    snprintf(text, sizeof(text), "%u / %u", (unsigned) (station_index + 1), (unsigned) audio_radio_station_count());
+    set_label_text(s_ui.radio_title_label, station.name);
+    set_label_text(s_ui.radio_station_label, text);
+  } else {
+    /* Empty list: stations are added on the clock's web page. */
+    set_label_text(s_ui.radio_title_label, tr("No stations"));
+    set_label_text(s_ui.radio_station_label, tr("Add them via the web page"));
+  }
+
+  lv_obj_t *const controls[] = { s_ui.radio_button, s_ui.radio_prev_button, s_ui.radio_next_button };
+  for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
+    if (controls[i] == NULL) {
+      continue;
+    }
+    if (alarm_owns_audio) {
+      lv_obj_add_state(controls[i], LV_STATE_DISABLED);
+    } else {
+      lv_obj_remove_state(controls[i], LV_STATE_DISABLED);
+    }
+  }
+}
+
+static void radio_station_step_event_cb(lv_event_t *event)
+{
+  const intptr_t step = (intptr_t) lv_event_get_user_data(event);   /* -1 or +1 */
+  const size_t count = audio_radio_station_count();
+  if (count == 0) {
+    return;
+  }
+  const size_t next = (audio_radio_get_station() + (step < 0 ? count - 1 : 1)) % count;   /* wraps around */
+  audio_radio_set_station(next);   /* switches the running stream and saves the choice */
+  refresh_radio_view();
+}
+
+static void radio_button_event_cb(lv_event_t *event)
+{
+  (void)event;
+  const radio_state_t state = audio_radio_get_state();
+  if (state == RADIO_STATE_CONNECTING || state == RADIO_STATE_PLAYING) {
+    audio_radio_stop();
+  } else {
+    ESP_LOGI(TAG, "Radio start requested by: screen button");
+    if (audio_radio_start() == ESP_ERR_INVALID_STATE && !audio_alarm_is_ringing()) {
+      /* The previous session is still shutting down; a second tap works. */
+      set_label_text(s_ui.radio_status_label, tr("One moment..."));
+      return;
+    }
+  }
+  refresh_radio_view();
+}
+
+static void build_radio_view(lv_obj_t *parent)
+{
+  s_ui.radio_view = lv_obj_create(parent);
+  lv_obj_set_size(s_ui.radio_view, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_style_bg_color(s_ui.radio_view, color_bg(), 0);
+  lv_obj_set_style_bg_opa(s_ui.radio_view, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(s_ui.radio_view, 0, 0);
+  lv_obj_set_style_pad_all(s_ui.radio_view, 0, 0);
+  lv_obj_set_scrollbar_mode(s_ui.radio_view, LV_SCROLLBAR_MODE_OFF);
+  lv_obj_remove_flag(s_ui.radio_view, LV_OBJ_FLAG_CLICKABLE);   /* let swipes reach the gesture layer */
+  lv_obj_remove_flag(s_ui.radio_view, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(s_ui.radio_view, LV_OBJ_FLAG_HIDDEN);
+
+  s_ui.radio_stage_image = lv_image_create(s_ui.radio_view);
+  lv_image_set_src(s_ui.radio_stage_image, &round_stage_day);
+  lv_obj_align(s_ui.radio_stage_image, LV_ALIGN_CENTER, 0, 0);
+
+  s_ui.radio_title_label = create_label(
+    s_ui.radio_view, &lv_font_montserrat_32, color_text_primary(), LV_TEXT_ALIGN_CENTER, "Radio 538"
+  );
+  lv_obj_set_width(s_ui.radio_title_label, LV_PCT(100));
+  lv_obj_align(s_ui.radio_title_label, LV_ALIGN_TOP_MID, 0, 138);
+
+  s_ui.radio_button = lv_button_create(s_ui.radio_view);
+  lv_obj_set_size(s_ui.radio_button, 200, 200);
+  lv_obj_align(s_ui.radio_button, LV_ALIGN_CENTER, 0, -18);
+  lv_obj_set_style_radius(s_ui.radio_button, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(s_ui.radio_button, lv_color_hex(0x1f6fb5), 0);
+  lv_obj_set_style_bg_opa(s_ui.radio_button, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_opa(s_ui.radio_button, LV_OPA_50, LV_STATE_DISABLED);
+  lv_obj_set_style_shadow_width(s_ui.radio_button, 0, 0);
+  lv_obj_add_event_cb(s_ui.radio_button, radio_button_event_cb, LV_EVENT_CLICKED, NULL);
+
+  s_ui.radio_button_label = create_label(
+    s_ui.radio_button, &lv_font_montserrat_32, lv_color_white(), LV_TEXT_ALIGN_CENTER, "Start"
+  );
+  lv_obj_center(s_ui.radio_button_label);
+
+  s_ui.radio_prev_button = lv_button_create(s_ui.radio_view);
+  lv_obj_set_size(s_ui.radio_prev_button, 90, 90);
+  lv_obj_align(s_ui.radio_prev_button, LV_ALIGN_CENTER, -190, -18);
+  lv_obj_set_style_radius(s_ui.radio_prev_button, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(s_ui.radio_prev_button, lv_color_hex(0x17263b), 0);
+  lv_obj_set_style_bg_opa(s_ui.radio_prev_button, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_opa(s_ui.radio_prev_button, LV_OPA_50, LV_STATE_DISABLED);
+  lv_obj_set_style_shadow_width(s_ui.radio_prev_button, 0, 0);
+  lv_obj_add_event_cb(s_ui.radio_prev_button, radio_station_step_event_cb, LV_EVENT_CLICKED, (void *) (intptr_t) -1);
+  lv_obj_center(create_label(
+    s_ui.radio_prev_button, &lv_font_montserrat_32, lv_color_white(), LV_TEXT_ALIGN_CENTER, "<"
+  ));
+
+  s_ui.radio_next_button = lv_button_create(s_ui.radio_view);
+  lv_obj_set_size(s_ui.radio_next_button, 90, 90);
+  lv_obj_align(s_ui.radio_next_button, LV_ALIGN_CENTER, 190, -18);
+  lv_obj_set_style_radius(s_ui.radio_next_button, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(s_ui.radio_next_button, lv_color_hex(0x17263b), 0);
+  lv_obj_set_style_bg_opa(s_ui.radio_next_button, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_opa(s_ui.radio_next_button, LV_OPA_50, LV_STATE_DISABLED);
+  lv_obj_set_style_shadow_width(s_ui.radio_next_button, 0, 0);
+  lv_obj_add_event_cb(s_ui.radio_next_button, radio_station_step_event_cb, LV_EVENT_CLICKED, (void *) (intptr_t) 1);
+  lv_obj_center(create_label(
+    s_ui.radio_next_button, &lv_font_montserrat_32, lv_color_white(), LV_TEXT_ALIGN_CENTER, ">"
+  ));
+
+  s_ui.radio_station_label = create_label(
+    s_ui.radio_view, &lv_font_montserrat_24, color_text_muted(), LV_TEXT_ALIGN_CENTER, "1 / 1"
+  );
+  lv_obj_set_width(s_ui.radio_station_label, LV_PCT(100));
+  lv_obj_align(s_ui.radio_station_label, LV_ALIGN_TOP_MID, 0, 186);
+
+  s_ui.radio_status_label = create_label(
+    s_ui.radio_view, &lv_font_montserrat_24, color_digital_accent(), LV_TEXT_ALIGN_CENTER, "Off"
+  );
+  lv_obj_set_width(s_ui.radio_status_label, LV_PCT(100));
+  lv_obj_align(s_ui.radio_status_label, LV_ALIGN_CENTER, 0, 130);
 }
 
 /* Settings sits above home: swipe up returns, like the Pi. Only presses on
  * the overlay's own background reach this -- its panels, list, keyboard and
  * buttons don't bubble events up -- so scrolling and typing stay theirs. */
+static void setup_appearance_open_event_cb(lv_event_t *event)
+{
+  LV_UNUSED(event);
+  if (s_ui.setup_appearance_panel == NULL || s_ui.setup_location_panel == NULL) {
+    return;
+  }
+
+  hide_setup_keyboard();
+  refresh_setup_settings_buttons();
+  lv_obj_add_flag(s_ui.setup_location_panel, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_clear_flag(s_ui.setup_appearance_panel, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_scroll_to_y(s_ui.setup_appearance_panel, 0, LV_ANIM_OFF);
+}
+
+static void setup_appearance_back_event_cb(lv_event_t *event)
+{
+  LV_UNUSED(event);
+  if (s_ui.setup_appearance_panel == NULL || s_ui.setup_location_panel == NULL) {
+    return;
+  }
+
+  lv_obj_add_flag(s_ui.setup_appearance_panel, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_clear_flag(s_ui.setup_location_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void setup_overlay_gesture_cb(lv_event_t *event)
 {
   lv_event_code_t code = lv_event_get_code(event);
@@ -3596,7 +4140,7 @@ static void build_setup_overlay(lv_obj_t *parent)
     &lv_font_montserrat_24,
     color_text_primary(),
     LV_TEXT_ALIGN_CENTER,
-    "Device Setup"
+    tr("Device Setup")
   );
   lv_obj_set_width(title, LV_PCT(100));
   lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 28);
@@ -3606,7 +4150,7 @@ static void build_setup_overlay(lv_obj_t *parent)
     LV_FONT_DEFAULT,
     color_text_muted(),
     LV_TEXT_ALIGN_CENTER,
-    "Connect Wi-Fi, then choose the weather location you want this display to use."
+    tr("Connect Wi-Fi, then choose the weather location you want this display to use.")
   );
   lv_obj_set_width(body, LV_PCT(100));
   lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
@@ -3628,7 +4172,7 @@ static void build_setup_overlay(lv_obj_t *parent)
     &lv_font_montserrat_18,
     color_text_primary(),
     LV_TEXT_ALIGN_CENTER,
-    "Nearby Networks"
+    tr("Nearby Networks")
   );
   lv_obj_set_width(scan_title, LV_PCT(100));
 
@@ -3637,7 +4181,7 @@ static void build_setup_overlay(lv_obj_t *parent)
     LV_FONT_DEFAULT,
     color_text_muted(),
     LV_TEXT_ALIGN_CENTER,
-    "Scanning nearby networks..."
+    tr("Scanning nearby networks...")
   );
   lv_obj_set_width(s_ui.setup_scan_status_label, LV_PCT(100));
   lv_label_set_long_mode(s_ui.setup_scan_status_label, LV_LABEL_LONG_WRAP);
@@ -3671,21 +4215,21 @@ static void build_setup_overlay(lv_obj_t *parent)
 
   create_setup_button(
     scan_button_row,
-    "Refresh",
+    tr("Refresh"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_refresh_scan_event_cb
   );
   create_setup_button(
     scan_button_row,
-    "Manual Network",
+    tr("Manual Network"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_manual_network_event_cb
   );
   s_ui.setup_scan_nav_button = create_setup_button(
     scan_button_row,
-    "Cancel",
+    tr("Cancel"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_scan_nav_event_cb
@@ -3708,7 +4252,7 @@ static void build_setup_overlay(lv_obj_t *parent)
     &lv_font_montserrat_18,
     color_text_primary(),
     LV_TEXT_ALIGN_CENTER,
-    "Network Details"
+    tr("Network Details")
   );
   lv_obj_set_width(credentials_title, LV_PCT(100));
 
@@ -3716,7 +4260,7 @@ static void build_setup_overlay(lv_obj_t *parent)
   style_textarea(s_ui.setup_ssid_textarea);
   lv_textarea_set_one_line(s_ui.setup_ssid_textarea, true);
   lv_textarea_set_max_length(s_ui.setup_ssid_textarea, DEVICE_CONFIG_WIFI_LEN - 1);
-  lv_textarea_set_placeholder_text(s_ui.setup_ssid_textarea, "Wi-Fi network name");
+  lv_textarea_set_placeholder_text(s_ui.setup_ssid_textarea, tr("Wi-Fi network name"));
   lv_obj_add_event_cb(s_ui.setup_ssid_textarea, setup_textarea_focus_cb, LV_EVENT_FOCUSED, NULL);
   lv_obj_add_event_cb(s_ui.setup_ssid_textarea, setup_textarea_focus_cb, LV_EVENT_CLICKED, NULL);
 
@@ -3725,7 +4269,7 @@ static void build_setup_overlay(lv_obj_t *parent)
   lv_textarea_set_one_line(s_ui.setup_password_textarea, true);
   lv_textarea_set_max_length(s_ui.setup_password_textarea, DEVICE_CONFIG_WIFI_PASS_LEN - 1);
   lv_textarea_set_password_mode(s_ui.setup_password_textarea, true);
-  lv_textarea_set_placeholder_text(s_ui.setup_password_textarea, "Wi-Fi password");
+  lv_textarea_set_placeholder_text(s_ui.setup_password_textarea, tr("Wi-Fi password"));
   lv_obj_add_event_cb(s_ui.setup_password_textarea, setup_textarea_focus_cb, LV_EVENT_FOCUSED, NULL);
   lv_obj_add_event_cb(s_ui.setup_password_textarea, setup_textarea_focus_cb, LV_EVENT_CLICKED, NULL);
 
@@ -3747,14 +4291,14 @@ static void build_setup_overlay(lv_obj_t *parent)
 
   create_setup_button(
     credentials_button_row,
-    "Back",
+    tr("Back"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_back_event_cb
   );
   create_setup_button(
     credentials_button_row,
-    "Save & Restart",
+    tr("Save & Restart"),
     lv_color_hex(0x245289),
     color_accent(),
     setup_save_event_cb
@@ -3765,14 +4309,14 @@ static void build_setup_overlay(lv_obj_t *parent)
     LV_FONT_DEFAULT,
     color_text_muted(),
     LV_TEXT_ALIGN_CENTER,
-    "This first pass configures Wi-Fi only."
+    tr("This first pass configures Wi-Fi only.")
   );
   lv_obj_set_width(s_ui.setup_status_label, LV_PCT(100));
   lv_label_set_long_mode(s_ui.setup_status_label, LV_LABEL_LONG_WRAP);
 
   s_ui.setup_location_panel = lv_obj_create(s_ui.setup_overlay);
   lv_obj_set_size(s_ui.setup_location_panel, 620, 500);
-  lv_obj_align(s_ui.setup_location_panel, LV_ALIGN_TOP_MID, 0, 116);
+  lv_obj_align(s_ui.setup_location_panel, LV_ALIGN_TOP_MID, 0, 150);
   style_panel(s_ui.setup_location_panel, 32, LV_OPA_COVER);
   lv_obj_set_style_pad_all(s_ui.setup_location_panel, 24, 0);
   lv_obj_set_style_pad_row(s_ui.setup_location_panel, 14, 0);
@@ -3787,7 +4331,7 @@ static void build_setup_overlay(lv_obj_t *parent)
     &lv_font_montserrat_18,
     color_text_primary(),
     LV_TEXT_ALIGN_CENTER,
-    "Weather Location"
+    tr("Weather Location")
   );
   lv_obj_set_width(location_title, LV_PCT(100));
 
@@ -3795,7 +4339,7 @@ static void build_setup_overlay(lv_obj_t *parent)
   style_textarea(s_ui.setup_location_textarea);
   lv_textarea_set_one_line(s_ui.setup_location_textarea, true);
   lv_textarea_set_max_length(s_ui.setup_location_textarea, DEVICE_CONFIG_STR_LEN - 1);
-  lv_textarea_set_placeholder_text(s_ui.setup_location_textarea, "City, State");
+  lv_textarea_set_placeholder_text(s_ui.setup_location_textarea, tr("City, State"));
   lv_obj_add_event_cb(s_ui.setup_location_textarea, setup_textarea_focus_cb, LV_EVENT_FOCUSED, NULL);
   lv_obj_add_event_cb(s_ui.setup_location_textarea, setup_textarea_focus_cb, LV_EVENT_CLICKED, NULL);
 
@@ -3803,7 +4347,7 @@ static void build_setup_overlay(lv_obj_t *parent)
   style_textarea(s_ui.setup_room_name_textarea);
   lv_textarea_set_one_line(s_ui.setup_room_name_textarea, true);
   lv_textarea_set_max_length(s_ui.setup_room_name_textarea, DEVICE_CONFIG_STR_LEN - 1);
-  lv_textarea_set_placeholder_text(s_ui.setup_room_name_textarea, "Room name");
+  lv_textarea_set_placeholder_text(s_ui.setup_room_name_textarea, tr("Room name"));
   lv_obj_add_event_cb(s_ui.setup_room_name_textarea, setup_textarea_focus_cb, LV_EVENT_FOCUSED, NULL);
   lv_obj_add_event_cb(s_ui.setup_room_name_textarea, setup_textarea_focus_cb, LV_EVENT_CLICKED, NULL);
 
@@ -3811,22 +4355,43 @@ static void build_setup_overlay(lv_obj_t *parent)
   style_textarea(s_ui.setup_device_id_textarea);
   lv_textarea_set_one_line(s_ui.setup_device_id_textarea, true);
   lv_textarea_set_max_length(s_ui.setup_device_id_textarea, DEVICE_CONFIG_STR_LEN - 1);
-  lv_textarea_set_placeholder_text(s_ui.setup_device_id_textarea, "Device ID");
+  lv_textarea_set_placeholder_text(s_ui.setup_device_id_textarea, tr("Device ID"));
   lv_obj_add_event_cb(s_ui.setup_device_id_textarea, setup_textarea_focus_cb, LV_EVENT_FOCUSED, NULL);
   lv_obj_add_event_cb(s_ui.setup_device_id_textarea, setup_textarea_focus_cb, LV_EVENT_CLICKED, NULL);
 
   s_ui.setup_message_sharing_button = create_setup_button(
     s_ui.setup_location_panel,
-    "House Messages: Single",
+    tr("House Messages: Single"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_message_sharing_toggle_event_cb
   );
   lv_obj_set_width(s_ui.setup_message_sharing_button, LV_PCT(100));
 
+  s_ui.setup_appearance_panel = lv_obj_create(s_ui.setup_overlay);
+  lv_obj_set_size(s_ui.setup_appearance_panel, 620, 500);
+  lv_obj_align(s_ui.setup_appearance_panel, LV_ALIGN_TOP_MID, 0, 150);
+  style_panel(s_ui.setup_appearance_panel, 32, LV_OPA_COVER);
+  lv_obj_set_style_pad_all(s_ui.setup_appearance_panel, 24, 0);
+  lv_obj_set_style_pad_row(s_ui.setup_appearance_panel, 14, 0);
+  lv_obj_set_layout(s_ui.setup_appearance_panel, LV_LAYOUT_FLEX);
+  lv_obj_set_flex_flow(s_ui.setup_appearance_panel, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_scrollbar_mode(s_ui.setup_appearance_panel, LV_SCROLLBAR_MODE_AUTO);
+  lv_obj_set_style_shadow_width(s_ui.setup_appearance_panel, 0, 0);
+  lv_obj_add_flag(s_ui.setup_appearance_panel, LV_OBJ_FLAG_HIDDEN);
+
+  lv_obj_t *appearance_title = create_label(
+    s_ui.setup_appearance_panel,
+    &lv_font_montserrat_18,
+    color_text_primary(),
+    LV_TEXT_ALIGN_CENTER,
+    tr("Appearance")
+  );
+  lv_obj_set_width(appearance_title, LV_PCT(100));
+
   s_ui.setup_face_button = create_setup_button(
-    s_ui.setup_location_panel,
-    "Home Screen: Digital",
+    s_ui.setup_appearance_panel,
+    tr("Home Screen: Digital"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_face_toggle_event_cb
@@ -3834,8 +4399,8 @@ static void build_setup_overlay(lv_obj_t *parent)
   lv_obj_set_width(s_ui.setup_face_button, LV_PCT(100));
 
   s_ui.setup_time_format_button = create_setup_button(
-    s_ui.setup_location_panel,
-    "Time Format: 12-hour",
+    s_ui.setup_appearance_panel,
+    tr("Time Format: 12-hour"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_time_format_toggle_event_cb
@@ -3843,8 +4408,8 @@ static void build_setup_overlay(lv_obj_t *parent)
   lv_obj_set_width(s_ui.setup_time_format_button, LV_PCT(100));
 
   s_ui.setup_leading_zero_button = create_setup_button(
-    s_ui.setup_location_panel,
-    "Leading Zero: On",
+    s_ui.setup_appearance_panel,
+    tr("Leading Zero: On"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_leading_zero_toggle_event_cb
@@ -3852,8 +4417,8 @@ static void build_setup_overlay(lv_obj_t *parent)
   lv_obj_set_width(s_ui.setup_leading_zero_button, LV_PCT(100));
 
   s_ui.setup_units_button = create_setup_button(
-    s_ui.setup_location_panel,
-    "Units: Imperial",
+    s_ui.setup_appearance_panel,
+    tr("Units: Imperial"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_units_toggle_event_cb
@@ -3861,13 +4426,83 @@ static void build_setup_overlay(lv_obj_t *parent)
   lv_obj_set_width(s_ui.setup_units_button, LV_PCT(100));
 
   s_ui.setup_night_shift_button = create_setup_button(
-    s_ui.setup_location_panel,
-    "Night Shift: Off",
+    s_ui.setup_appearance_panel,
+    tr("Night Shift: Off"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_night_shift_toggle_event_cb
   );
   lv_obj_set_width(s_ui.setup_night_shift_button, LV_PCT(100));
+
+  lv_obj_t *appearance_hint = create_label(
+    s_ui.setup_appearance_panel,
+    LV_FONT_DEFAULT,
+    color_text_muted(),
+    LV_TEXT_ALIGN_CENTER,
+    tr("Changes apply after Save & Restart.")
+  );
+  lv_obj_set_width(appearance_hint, LV_PCT(100));
+  lv_label_set_long_mode(appearance_hint, LV_LABEL_LONG_WRAP);
+
+  lv_obj_t *appearance_back_button = create_setup_button(
+    s_ui.setup_appearance_panel,
+    tr("Back"),
+    lv_color_hex(0x245289),
+    color_accent(),
+    setup_appearance_back_event_cb
+  );
+  lv_obj_set_width(appearance_back_button, LV_PCT(100));
+
+  lv_obj_t *appearance_button = create_setup_button(
+    s_ui.setup_location_panel,
+    tr("Appearance"),
+    lv_color_hex(0x17263b),
+    color_panel_border(),
+    setup_appearance_open_event_cb
+  );
+  lv_obj_set_width(appearance_button, LV_PCT(100));
+
+  s_ui.setup_language_button = create_setup_button(
+    s_ui.setup_location_panel,
+    tr("Language"),
+    lv_color_hex(0x17263b),
+    color_panel_border(),
+    setup_language_toggle_event_cb
+  );
+  lv_obj_set_width(s_ui.setup_language_button, LV_PCT(100));
+
+  lv_obj_t *alarm_btn = create_setup_button(
+    s_ui.setup_location_panel,
+    tr("Alarm Settings"),
+    lv_color_hex(0x245289),
+    color_accent(),
+    NULL
+  );
+  lv_obj_set_width(alarm_btn, LV_PCT(100));
+  lv_obj_add_event_cb(alarm_btn, (lv_event_cb_t)show_alarm_panel, LV_EVENT_CLICKED, NULL);
+  create_alarm_panel(s_ui.setup_overlay);
+
+  /* QR code + address of the web page, and the factory reset */
+  lv_obj_t *web_btn = create_setup_button(
+    s_ui.setup_location_panel,
+    tr("Web Page"),
+    lv_color_hex(0x17263b),
+    color_panel_border(),
+    NULL
+  );
+  lv_obj_set_width(web_btn, LV_PCT(100));
+  lv_obj_add_event_cb(web_btn, (lv_event_cb_t)show_web_page_panel, LV_EVENT_CLICKED, NULL);
+
+  lv_obj_t *reset_btn = create_setup_button(
+    s_ui.setup_location_panel,
+    tr("Factory Reset"),
+    lv_color_hex(0x3b1717),
+    lv_color_hex(0xc62828),
+    NULL
+  );
+  lv_obj_set_width(reset_btn, LV_PCT(100));
+  lv_obj_add_event_cb(reset_btn, (lv_event_cb_t)show_factory_reset_panel, LV_EVENT_CLICKED, NULL);
+  create_device_panels(s_ui.setup_overlay);
 
   lv_obj_t *location_button_row = lv_obj_create(s_ui.setup_location_panel);
   lv_obj_set_width(location_button_row, LV_PCT(100));
@@ -3887,21 +4522,21 @@ static void build_setup_overlay(lv_obj_t *parent)
 
   create_setup_button(
     location_button_row,
-    "Wi-Fi",
+    tr("Wi-Fi"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_wifi_settings_event_cb
   );
   create_setup_button(
     location_button_row,
-    "Cancel",
+    tr("Cancel"),
     lv_color_hex(0x17263b),
     color_panel_border(),
     setup_cancel_event_cb
   );
   create_setup_button(
     location_button_row,
-    "Save & Restart",
+    tr("Save & Restart"),
     lv_color_hex(0x245289),
     color_accent(),
     setup_location_save_event_cb
@@ -3912,7 +4547,7 @@ static void build_setup_overlay(lv_obj_t *parent)
     LV_FONT_DEFAULT,
     color_text_muted(),
     LV_TEXT_ALIGN_CENTER,
-    "Enter a city and state, like Cincinnati, Ohio. We'll look up timezone and coordinates automatically."
+    tr("Enter a city and state, like Cincinnati, Ohio. We'll look up timezone and coordinates automatically.")
   );
   lv_obj_set_width(s_ui.setup_location_status_label, LV_PCT(100));
   lv_label_set_long_mode(s_ui.setup_location_status_label, LV_LABEL_LONG_WRAP);
@@ -3992,19 +4627,13 @@ static void update_day_labels(const struct tm *local_time)
   char analog_date[16];
   char digital_date[16];
   char digital_date_upper[16];
-  snprintf(analog_date, sizeof(analog_date), "%s %d", MONTH_NAMES[local_time->tm_mon], local_time->tm_mday);
-  snprintf(
-    digital_date,
-    sizeof(digital_date),
-    "%s %d",
-    MONTH_NAMES[local_time->tm_mon],
-    local_time->tm_mday
-  );
+  format_short_date(analog_date, sizeof(analog_date), local_time->tm_mon, local_time->tm_mday);
+  format_short_date(digital_date, sizeof(digital_date), local_time->tm_mon, local_time->tm_mday);
   copy_uppercase_string(digital_date_upper, sizeof(digital_date_upper), digital_date);
 
-  set_label_text(s_ui.analog_day_label, WEEKDAY_NAMES[local_time->tm_wday]);
+  set_label_text(s_ui.analog_day_label, tr(WEEKDAY_NAMES[local_time->tm_wday]));
   set_label_text(s_ui.analog_date_label, analog_date);
-  set_label_text(s_ui.digital_day_label, WEEKDAY_NAMES_UPPER[local_time->tm_wday]);
+  set_label_text(s_ui.digital_day_label, tr(WEEKDAY_NAMES_UPPER[local_time->tm_wday]));
   set_label_text(s_ui.digital_date_label, digital_date_upper);
 }
 
@@ -4092,7 +4721,7 @@ static void update_weather_labels(void)
     s_ui.weather.forecast[0].high,
     s_ui.weather.forecast[0].low
   );
-  set_label_text(s_ui.forecast_tomorrow_day_label, "Tomorrow");
+  set_label_text(s_ui.forecast_tomorrow_day_label, tr("Tomorrow"));
   if (s_ui.forecast_tomorrow_summary_label != NULL) {
     set_label_text(s_ui.forecast_tomorrow_summary_label, s_ui.weather.forecast[0].summary);
   }
@@ -4219,7 +4848,7 @@ static void apply_conditions_colors(void)
   );
 
   lv_obj_set_style_border_color(s_ui.conditions_ring, night ? color_night_muted() : lv_color_hex(0xd6e2f0), 0);
-  lv_obj_set_style_bg_color(s_ui.conditions_ring, night ? lv_color_hex(0x521e1e) : lv_color_hex(0x354e7e), 0);
+  lv_obj_set_style_bg_color(s_ui.conditions_ring, night ? lv_color_hex(0x2a0800) : lv_color_hex(0x354e7e), 0);
   for (int i = 0; i < COND_TICK_COUNT; ++i) {
     if (s_ui.conditions_ticks[i] != NULL) {
       lv_obj_set_style_line_color(s_ui.conditions_ticks[i], night ? color_night_muted() : lv_color_hex(0xe0e9f7), 0);
@@ -4281,7 +4910,7 @@ static void update_conditions_view(void)
   static const lv_font_t *const VALUE_FONTS[] = {&lv_font_montserrat_24, &lv_font_montserrat_18};
   static const lv_font_t *const READOUT_FONTS[] = {&lv_font_montserrat_18, &lv_font_montserrat_14};
 
-  const char *headline = have ? c->headline : (s_ui.weather.valid ? "Weather unavailable" : "Checking the weather...");
+  const char *headline = have ? c->headline : (s_ui.weather.valid ? tr("Weather unavailable") : tr("Checking the weather..."));
   const char *detail = have && c->has_detail ? c->detail : "";
   set_conditions_arc_text(s_ui.conditions_headline, headline, pick_font_to_fit(headline, HEADLINE_FONTS, 2, COND_HEADLINE_MAX_PX));
   set_conditions_arc_text(s_ui.conditions_detail, detail, pick_font_to_fit(detail, DETAIL_FONTS, 2, COND_DETAIL_MAX_PX));
@@ -4292,7 +4921,7 @@ static void update_conditions_view(void)
     snprintf(speed, sizeof(speed), "%d", c->speed);
   }
   if (have && c->has_gust) {
-    snprintf(gust, sizeof(gust), "gusts to %d %s", c->gust, c->wind_unit);
+    snprintf(gust, sizeof(gust), tr("gusts to %d %s"), c->gust, c->wind_unit);
   }
   set_label_text(s_ui.conditions_speed_label, speed);
   set_label_text(s_ui.conditions_unit_label, have ? c->wind_unit : "");
@@ -4324,7 +4953,7 @@ static void update_conditions_view(void)
 
   bool snow = have && strcmp(c->precip_label, "Snow") == 0;
   lv_image_set_src(s_ui.conditions_column_icons[2], snow ? &conditions_icon_snow : &conditions_icon_rain);
-  set_label_text(s_ui.conditions_column_labels[2], snow ? "SNOW" : "RAIN");
+  set_label_text(s_ui.conditions_column_labels[2], snow ? tr("SNOW") : tr("RAIN"));
 
   bool alert_active = have && c->alert;
   if (alert_active != s_ui.weather_alert_active) {
@@ -4401,13 +5030,13 @@ static void update_clock_status(bool clock_estimated)
   }
 
   if (clock_estimated) {
-    set_label_text(s_ui.clock_status_label, "Clock pending network sync");
+    set_label_text(s_ui.clock_status_label, tr("Clock pending network sync"));
     lv_obj_clear_flag(s_ui.clock_status_label, LV_OBJ_FLAG_HIDDEN);
     return;
   }
 
   if (clock_is_stale()) {
-    set_label_text(s_ui.clock_status_label, "Clock paused");
+    set_label_text(s_ui.clock_status_label, tr("Clock paused"));
     lv_obj_clear_flag(s_ui.clock_status_label, LV_OBJ_FLAG_HIDDEN);
     return;
   }
@@ -4434,11 +5063,72 @@ static void update_weather_status(const char *status_text)
   lv_obj_add_flag(s_ui.weather_status_label, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void update_night_overlay(const device_config_t *config, const struct tm *local_time)
+/* Backlight is where most of the blue comes from at night: even "black"
+ * pixels let the white LED backlight through. During night shift it drops to
+ * the configured level; a touch lifts it to a readable level for a while. */
+#define DAY_BACKLIGHT_PERCENT 100
+#define NIGHT_WAKE_BACKLIGHT_PERCENT 40
+#define NIGHT_WAKE_MS 10000
+
+static float night_level_now(const device_config_t *config, time_t now, const struct tm *local_time)
 {
-  bool active = is_night_shift_active(config, local_time);
-  s_ui.night_overlay_active = active;
-  apply_view_night_state(active);
+  if (config == NULL || local_time == NULL || !config->night_shift_enabled) {
+    return 0.0f;
+  }
+
+  if (strings_equal_ignore_case(config->night_shift_mode, "sun") && config->location_ready) {
+    char *lat_end = NULL;
+    char *lon_end = NULL;
+    double latitude = strtod(config->latitude, &lat_end);
+    double longitude = strtod(config->longitude, &lon_end);
+    if (lat_end != config->latitude && lon_end != config->longitude) {
+      return night_schedule_sun_level(night_schedule_sun_altitude(now, latitude, longitude));
+    }
+    /* No usable location: fall back to the fixed times below. */
+  }
+
+  return night_schedule_times_level(
+    parse_hhmm_minutes(config->night_shift_start),
+    parse_hhmm_minutes(config->night_shift_end),
+    local_time->tm_hour * 60 + local_time->tm_min,
+    NIGHT_SCHEDULE_FADE_MINUTES
+  );
+}
+
+static int backlight_target_percent(const device_config_t *config, float night_level)
+{
+  int night = config->night_brightness > 100 ? 100 : config->night_brightness;
+  int level = night_schedule_backlight(night_level, DAY_BACKLIGHT_PERCENT, night);
+  if (night_level > 0.0f && level < NIGHT_WAKE_BACKLIGHT_PERCENT
+      && lv_display_get_inactive_time(NULL) < NIGHT_WAKE_MS) {
+    level = NIGHT_WAKE_BACKLIGHT_PERCENT;
+  }
+  return level;
+}
+
+static void apply_backlight(int percent)
+{
+  if (s_ui.backlight_applied && s_ui.backlight_percent == percent) {
+    return;
+  }
+
+  esp_err_t err = bsp_display_brightness_set(percent);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Backlight %d%% failed: %s", percent, esp_err_to_name(err));
+    return;
+  }
+  s_ui.backlight_applied = true;
+  s_ui.backlight_percent = percent;
+}
+
+static void update_night_overlay(const device_config_t *config, time_t now, const struct tm *local_time)
+{
+  float level = night_level_now(config, now, local_time);
+  bool full = level >= 1.0f;
+  s_ui.night_overlay_active = full;
+  s_ui.fade_opa = full ? 0 : (uint8_t) lroundf(level * 255.0f);
+  apply_night_visuals();
+  apply_backlight(backlight_target_percent(config, level));
 }
 
 static void build_app_shell(const device_config_t *config)
@@ -4470,10 +5160,14 @@ static void build_app_shell(const device_config_t *config)
   build_message_view(s_ui.stage);
   yield_ui_bootstrap();
   build_gesture_layer(s_ui.stage);
+  /* After the gesture layer so its button receives touches; see build_radio_view. */
+  build_radio_view(s_ui.stage);
+  /* Above the gesture layer so it receives touches itself. */
+  s_ui.volume_arc = create_volume_arc(s_ui.stage);
   build_status_stack(s_ui.stage);
-  build_night_overlay(s_ui.stage);
   build_setup_overlay(s_ui.stage);
   build_direct_weather_icon_probe();
+  setup_night_fade();
 
   if (strings_equal_ignore_case(config->default_clock_face, "analog")) {
     s_ui.last_home_view = APP_VIEW_ANALOG;
@@ -4500,10 +5194,10 @@ esp_err_t app_ui_show_boot_screen(const device_config_t *config, bool touch_read
     sizeof(runtime.weather_status),
     "%s",
     !config->wifi_ready
-      ? "No Wi-Fi profile found. Tap 'Set Up Wi-Fi' to connect."
+      ? tr("No Wi-Fi profile found. Tap 'Set Up Wi-Fi' to connect.")
       : (config->location_ready
-          ? "Stored Wi-Fi profile found. Connecting for time sync and live weather..."
-          : "Stored Wi-Fi profile found. Set location for local weather.")
+          ? tr("Stored Wi-Fi profile found. Connecting for time sync and live weather...")
+          : tr("Stored Wi-Fi profile found. Set location for local weather."))
   );
 
   esp_err_t err = app_ui_update_runtime(config, &runtime, 0);
@@ -4531,6 +5225,17 @@ esp_err_t app_ui_update_runtime(
 {
   if (config == NULL || runtime == NULL || s_ui.stage == NULL) {
     return ESP_ERR_INVALID_STATE;
+  }
+
+  if (s_ui.current_view == APP_VIEW_RADIO) {
+    refresh_radio_view();   /* connecting -> playing / failed, driven by the audio task */
+  }
+
+  /* The volume can also change from the web page; follow it unless a finger
+   * is on the arc right now. */
+  if (s_ui.volume_arc != NULL && !lv_obj_has_state(s_ui.volume_arc, LV_STATE_PRESSED)
+      && lv_arc_get_value(s_ui.volume_arc) != (int32_t) audio_alarm_get_volume()) {
+    lv_arc_set_value(s_ui.volume_arc, audio_alarm_get_volume());
   }
 
   bool weather_changed = false;
@@ -4571,7 +5276,7 @@ esp_err_t app_ui_update_runtime(
     }
   }
   refresh_message_ui_state(&runtime->message, runtime->unread_message_count, runtime->has_important_message);
-  update_night_overlay(config, &local_time);
+  update_night_overlay(config, display_time, &local_time);
   update_clock_status(s_ui.clock_is_estimated);
   update_weather_status(runtime->weather_status);
   update_setup_prompt(config);

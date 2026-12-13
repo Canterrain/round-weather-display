@@ -11,6 +11,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "forecast_representative.h"
+#include "i18n.h"
 #include "storm_conditions.h"
 #include "weather_icon_names.h"
 
@@ -65,36 +66,36 @@ static void describe_weather_code(
   }
 
   if (thundersnow) {
-    snprintf(out, out_size, "Thundersnow");
+    snprintf(out, out_size, "%s", tr("Thundersnow"));
     return;
   }
 
   if (code == 0) {
-    snprintf(out, out_size, "Clear");
+    snprintf(out, out_size, "%s", tr("Clear"));
   } else if (code == 1) {
-    snprintf(out, out_size, "%s", is_day ? "Mostly Sunny" : "Mostly Clear");
+    snprintf(out, out_size, "%s", is_day ? tr("Mostly Sunny") : tr("Mostly Clear"));
   } else if (code == 2) {
-    snprintf(out, out_size, "Partly Cloudy");
+    snprintf(out, out_size, "%s", tr("Partly Cloudy"));
   } else if (code == 3) {
-    snprintf(out, out_size, "Cloudy");
+    snprintf(out, out_size, "%s", tr("Cloudy"));
   } else if (code == 45 || code == 48) {
-    snprintf(out, out_size, "Foggy");
+    snprintf(out, out_size, "%s", tr("Foggy"));
   } else if (code >= 51 && code <= 57) {
-    snprintf(out, out_size, "Drizzle");
+    snprintf(out, out_size, "%s", tr("Drizzle"));
   } else if (code >= 61 && code <= 65) {
-    snprintf(out, out_size, "Rain");
+    snprintf(out, out_size, "%s", tr("Rain"));
   } else if (code == 66 || code == 67) {
-    snprintf(out, out_size, "Sleet");
+    snprintf(out, out_size, "%s", tr("Sleet"));
   } else if (code >= 71 && code <= 77) {
-    snprintf(out, out_size, "Snow");
+    snprintf(out, out_size, "%s", tr("Snow"));
   } else if (code >= 80 && code <= 82) {
-    snprintf(out, out_size, "%s", is_day ? "Showers" : "Showers");
+    snprintf(out, out_size, "%s", tr("Showers"));
   } else if (code == 85 || code == 86) {
-    snprintf(out, out_size, "Snow Showers");
+    snprintf(out, out_size, "%s", tr("Snow Showers"));
   } else if (code == 95 || code == 96 || code == 99) {
-    snprintf(out, out_size, "Thunderstorm");
+    snprintf(out, out_size, "%s", tr("Thunderstorm"));
   } else {
-    snprintf(out, out_size, "Cloudy");
+    snprintf(out, out_size, "%s", tr("Cloudy"));
   }
 }
 
@@ -132,7 +133,11 @@ static esp_err_t http_event_handler(esp_http_client_event_t *event)
 
   switch (event->event_id) {
     case HTTP_EVENT_ON_DATA:
-      return append_http_data(buffer, (const char *) event->data, event->data_len);
+      if (append_http_data(buffer, (const char *) event->data, event->data_len) != ESP_OK) {
+        ESP_LOGE(TAG, "Out of memory while receiving weather data (%u bytes so far)", (unsigned) buffer->length);
+        return ESP_ERR_NO_MEM;
+      }
+      return ESP_OK;
     default:
       return ESP_OK;
   }
@@ -289,33 +294,48 @@ esp_err_t weather_client_fetch(
 
   esp_http_client_handle_t client = esp_http_client_init(&http_config);
   if (client == NULL) {
+    ESP_LOGW(TAG, "Weather HTTP client init failed (out of memory?)");
     return ESP_FAIL;
   }
 
   esp_err_t err = esp_http_client_perform(client);
   int status_code = esp_http_client_get_status_code(client);
+  int64_t content_length = esp_http_client_get_content_length(client);   /* -1 when chunked */
   esp_http_client_cleanup(client);
 
   if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Weather request failed: %s (received %u bytes)", esp_err_to_name(err), (unsigned) response.length);
     free(response.data);
     return err;
   }
 
   if (status_code < 200 || status_code >= 300) {
+    /* Open-Meteo puts the reason in a small JSON body, e.g. {"reason":"..."} */
+    ESP_LOGW(TAG, "Weather server answered HTTP %d: %.160s", status_code, response.data != NULL ? response.data : "");
     free(response.data);
     return ESP_FAIL;
   }
 
   cJSON *root = cJSON_Parse(response.data);
-  free(response.data);
   if (root == NULL) {
+    /* Usually a body cut off mid-transfer: compare received with expected. */
+    ESP_LOGW(
+      TAG,
+      "Weather response is not valid JSON: received %u bytes, expected %lld%s",
+      (unsigned) response.length,
+      (long long) content_length,
+      response.data == NULL ? " (no body, out of memory?)" : ""
+    );
+    free(response.data);
     return ESP_FAIL;
   }
+  free(response.data);
 
   cJSON *current_weather = cJSON_GetObjectItemCaseSensitive(root, "current_weather");
   cJSON *daily = cJSON_GetObjectItemCaseSensitive(root, "daily");
   cJSON *hourly = cJSON_GetObjectItemCaseSensitive(root, "hourly");
   if (!cJSON_IsObject(current_weather) || !cJSON_IsObject(daily)) {
+    ESP_LOGW(TAG, "Weather response lacks %s", !cJSON_IsObject(current_weather) ? "current_weather" : "daily");
     cJSON_Delete(root);
     return ESP_FAIL;
   }
@@ -324,6 +344,7 @@ esp_err_t weather_client_fetch(
   cJSON *current_code = cJSON_GetObjectItemCaseSensitive(current_weather, "weathercode");
   cJSON *current_is_day = cJSON_GetObjectItemCaseSensitive(current_weather, "is_day");
   if (!cJSON_IsNumber(current_temperature) || !cJSON_IsNumber(current_code) || !cJSON_IsNumber(current_is_day)) {
+    ESP_LOGW(TAG, "Weather response: current_weather is incomplete");
     cJSON_Delete(root);
     return ESP_FAIL;
   }
@@ -371,12 +392,14 @@ esp_err_t weather_client_fetch(
     const char *date = get_string_array_item(daily_dates, i + 1);
 
     if (!fill_temperature_range(daily, i + 1, &high, &low)) {
+      ESP_LOGW(TAG, "Weather response: no temperatures for forecast day %d", i + 1);
       cJSON_Delete(root);
       return ESP_FAIL;
     }
 
     code = read_daily_weather_code(daily, i + 1, &code_ok);
     if (!code_ok) {
+      ESP_LOGW(TAG, "Weather response: no weather code for forecast day %d", i + 1);
       cJSON_Delete(root);
       return ESP_FAIL;
     }

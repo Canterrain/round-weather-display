@@ -4,11 +4,9 @@
   "private": true,
   "description": "Multi-target round weather display repository",
   "scripts": {
-    "start": "npm --prefix targets/pi start",
-    "start:pi": "npm --prefix targets/pi start",
-    "test:forecast": "npm --prefix targets/pi run test:forecast",
-    "test:location": "npm --prefix targets/pi run test:location",
-    "test:conditions": "npm --prefix targets/pi run test:conditions",
+    "test:forecast": "node shared/scripts/validate-forecast-representative.js",
+    "test:location": "node shared/scripts/validate-location-resolution.js",
+    "test:conditions": "node shared/scripts/validate-storm-conditions.js",
     "test:esp32-parity": "bash targets/esp32-p4/scripts/test-weather-parity.sh",
     "test:versions": "node shared/scripts/check-versions.js",
     "test:all": "npm run test:versions && npm run test:forecast && npm run test:location && npm run test:conditions && npm run test:esp32-parity"

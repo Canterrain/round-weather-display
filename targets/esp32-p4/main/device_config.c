@@ -73,6 +73,7 @@ void device_config_set_defaults(device_config_t *config)
   copy_string(config->location, sizeof(config->location), "Cincinnati,OH,US");
   copy_string(config->timezone, sizeof(config->timezone), "America/New_York");
   copy_string(config->units, sizeof(config->units), "imperial");
+  copy_string(config->language, sizeof(config->language), "en");
   copy_string(config->latitude, sizeof(config->latitude), "39.1031");
   copy_string(config->longitude, sizeof(config->longitude), "-84.5120");
   copy_string(config->message_sharing, sizeof(config->message_sharing), "single");
@@ -80,8 +81,10 @@ void device_config_set_defaults(device_config_t *config)
   copy_string(config->time_format, sizeof(config->time_format), "12");
   copy_string(config->night_shift_start, sizeof(config->night_shift_start), "22:00");
   copy_string(config->night_shift_end, sizeof(config->night_shift_end), "06:00");
+  copy_string(config->night_shift_mode, sizeof(config->night_shift_mode), "times");
   config->leading_zero_12h = true;
   config->night_shift_enabled = false;
+  config->night_brightness = DEVICE_CONFIG_NIGHT_BRIGHTNESS_DEFAULT;
   config->wifi_ready = false;
   config->location_ready = false;
   config->boot_count = 0;
@@ -225,6 +228,18 @@ esp_err_t device_config_load_or_init(device_config_t *config)
 
   err = load_or_seed_string(
     handle,
+    "language",
+    config->language,
+    sizeof(config->language),
+    config->language,
+    &dirty
+  );
+  if (err != ESP_OK) {
+    goto exit;
+  }
+
+  err = load_or_seed_string(
+    handle,
     "lat",
     config->latitude,
     sizeof(config->latitude),
@@ -271,6 +286,18 @@ esp_err_t device_config_load_or_init(device_config_t *config)
     goto exit;
   }
 
+  err = load_or_seed_string(
+    handle,
+    "night_mode",
+    config->night_shift_mode,
+    sizeof(config->night_shift_mode),
+    config->night_shift_mode,
+    &dirty
+  );
+  if (err != ESP_OK) {
+    goto exit;
+  }
+
   uint8_t night_shift = 0;
   err = nvs_get_u8(handle, "night", &night_shift);
   if (err == ESP_ERR_NVS_NOT_FOUND) {
@@ -282,6 +309,18 @@ esp_err_t device_config_load_or_init(device_config_t *config)
     goto exit;
   }
   config->night_shift_enabled = (night_shift != 0);
+
+  uint8_t night_brightness = DEVICE_CONFIG_NIGHT_BRIGHTNESS_DEFAULT;
+  err = nvs_get_u8(handle, "night_bri", &night_brightness);
+  if (err == ESP_ERR_NVS_NOT_FOUND) {
+    err = nvs_set_u8(handle, "night_bri", DEVICE_CONFIG_NIGHT_BRIGHTNESS_DEFAULT);
+    if (err == ESP_OK) {
+      dirty = true;
+    }
+  } else if (err != ESP_OK) {
+    goto exit;
+  }
+  config->night_brightness = night_brightness > 100 ? 100 : night_brightness;
 
   uint8_t leading_zero = 1;
   err = nvs_get_u8(handle, "lead_zero", &leading_zero);
@@ -424,6 +463,11 @@ esp_err_t device_config_save(device_config_t *config)
     goto exit;
   }
 
+  err = save_string(handle, "language", config->language);
+  if (err != ESP_OK) {
+    goto exit;
+  }
+
   err = save_string(handle, "lat", config->latitude);
   if (err != ESP_OK) {
     goto exit;
@@ -454,7 +498,17 @@ esp_err_t device_config_save(device_config_t *config)
     goto exit;
   }
 
+  err = save_string(handle, "night_mode", config->night_shift_mode);
+  if (err != ESP_OK) {
+    goto exit;
+  }
+
   err = nvs_set_u8(handle, "night", config->night_shift_enabled ? 1 : 0);
+  if (err != ESP_OK) {
+    goto exit;
+  }
+
+  err = nvs_set_u8(handle, "night_bri", config->night_brightness > 100 ? 100 : config->night_brightness);
   if (err != ESP_OK) {
     goto exit;
   }

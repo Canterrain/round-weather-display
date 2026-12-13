@@ -55,22 +55,22 @@ PALETTE_DAY = {
 }
 
 PALETTE_NIGHT = {
-    "stage_start": "rgba(36, 10, 10, 0.72)",
-    "stage_mid": "rgba(10, 4, 4, 0.98)",
-    "stage_end": "#010101",
-    "face_start": "rgba(82, 30, 30, 0.18)",
-    "face_mid": "rgba(27, 11, 11, 0.78)",
-    "face_inner": "rgba(11, 6, 6, 0.96)",
-    "face_end": "rgba(3, 1, 1, 0.99)",
-    "glow_start": "rgba(110, 28, 28, 0.12)",
-    "glow_mid": "rgba(110, 28, 28, 0.03)",
-    "edge": "rgba(179, 94, 94, 0.18)",
-    "inner_edge": "rgba(255, 255, 255, 0.04)",
-    "minor_tick": "rgba(193, 126, 126, 0.32)",
-    "major_tick": "rgba(214, 160, 160, 0.56)",
-    "quarter_tick": "rgba(224, 172, 172, 0.64)",
-    "major_numeral": "rgba(225, 182, 182, 0.82)",
-    "minor_numeral": "rgba(198, 150, 150, 0.68)",
+    "stage_start": "rgba(36, 11, 0, 0.72)",
+    "stage_mid": "rgba(10, 3, 0, 0.98)",
+    "stage_end": "#010000",
+    "face_start": "rgba(82, 25, 0, 0.18)",
+    "face_mid": "rgba(27, 8, 0, 0.78)",
+    "face_inner": "rgba(11, 3, 0, 0.96)",
+    "face_end": "rgba(3, 1, 0, 0.99)",
+    "glow_start": "rgba(110, 33, 0, 0.12)",
+    "glow_mid": "rgba(110, 33, 0, 0.03)",
+    "edge": "rgba(179, 54, 0, 0.18)",
+    "inner_edge": "rgba(255, 76, 0, 0.04)",
+    "minor_tick": "rgba(193, 58, 0, 0.32)",
+    "major_tick": "rgba(214, 64, 0, 0.56)",
+    "quarter_tick": "rgba(224, 67, 0, 0.64)",
+    "major_numeral": "rgba(225, 68, 0, 0.82)",
+    "minor_numeral": "rgba(198, 59, 0, 0.68)",
 }
 
 

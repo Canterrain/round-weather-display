@@ -11,6 +11,7 @@
 #define DEVICE_CONFIG_SHORT_STR_LEN 16
 #define DEVICE_CONFIG_TIME_STR_LEN 6
 #define DEVICE_CONFIG_COORD_LEN 16
+#define DEVICE_CONFIG_NIGHT_BRIGHTNESS_DEFAULT 10   /* backlight %, 0 = off */
 
 typedef struct {
   char device_id[DEVICE_CONFIG_STR_LEN];
@@ -23,12 +24,15 @@ typedef struct {
   char default_clock_face[DEVICE_CONFIG_SHORT_STR_LEN];
   char time_format[DEVICE_CONFIG_SHORT_STR_LEN];
   char units[DEVICE_CONFIG_SHORT_STR_LEN];
+  char language[DEVICE_CONFIG_SHORT_STR_LEN];   /* "en" or "nl" */
   char latitude[DEVICE_CONFIG_COORD_LEN];
   char longitude[DEVICE_CONFIG_COORD_LEN];
   char night_shift_start[DEVICE_CONFIG_TIME_STR_LEN];
   char night_shift_end[DEVICE_CONFIG_TIME_STR_LEN];
+  char night_shift_mode[DEVICE_CONFIG_SHORT_STR_LEN];   /* "times" or "sun" */
   bool leading_zero_12h;
   bool night_shift_enabled;
+  uint8_t night_brightness;   /* backlight % during night shift, 0..100 */
   bool wifi_ready;
   bool location_ready;
   uint32_t boot_count;

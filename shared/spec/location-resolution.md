@@ -60,12 +60,12 @@ Directly shared validation fixtures:
 
 Current consumers:
 
-- Pi runtime: `targets/pi/server.js`
-- Pi setup flow: `shared/scripts/resolve-location.js`, called by `setup.sh`
+- Validation: `shared/scripts/validate-location-resolution.js`
 
 Parallel implementation that must follow this contract:
 
-- ESP32-P4 setup resolver: `targets/esp32-p4/main/location_lookup.c`
+- ESP32-P4 and Linux (Raspberry Pi) resolver: `targets/esp32-p4/main/location_lookup.c`
+  (the Linux target in `targets/linux` builds this same file)
 
 ## Non-Shared Pieces
 

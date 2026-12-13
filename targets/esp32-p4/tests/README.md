@@ -51,3 +51,15 @@ CC=/Library/Developer/CommandLineTools/usr/bin/clang npm run test:esp32-parity
 Add it to the relevant JSON file in `shared/test-data/` -- both the JS test
 and this C test read the same file, so one new fixture exercises both
 implementations. No need to duplicate a case by hand in two languages.
+
+## Night-shift schedule
+
+`test_night_schedule.c` checks `main/night_schedule.c` (sun altitude, the
+sunset/sunrise and fixed-times night levels, backlight easing). It needs no
+ESP-IDF:
+
+```bash
+cd targets/esp32-p4/tests
+cc -std=gnu11 -I../main test_night_schedule.c ../main/night_schedule.c -lm -o /tmp/test_night_schedule && /tmp/test_night_schedule
+```
+

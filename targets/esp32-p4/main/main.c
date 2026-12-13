@@ -20,15 +20,24 @@
 #include "app_benchmark.h"
 #include "app_parity_lab.h"
 #include "app_ui.h"
+#include "app_ui_alarm.h"
+#include "app_ui_device.h"
+#include "audio_alarm.h"
 #include "bsp_shims.h"
 #include "connectivity.h"
 #include "device_config.h"
+#include "heap_diag.h"
+#include "i18n.h"
 #include "message_service.h"
+#include "radio_stations.h"
+#include "radio_web.h"
+#include "device_discovery.h"
+#include "settings_web.h"
 #include "weather_client.h"
 
 static const char *TAG = "rwd_esp32_p4";
 
-static const uint32_t UI_HEARTBEAT_LOCK_TIMEOUT_MS = 250;
+static const uint32_t UI_HEARTBEAT_LOCK_TIMEOUT_MS = 1000;
 static const uint32_t INITIAL_UI_LOCK_TIMEOUT_MS = 1000;
 static const uint32_t RUNTIME_LOCK_TIMEOUT_MS = 250;
 static const uint32_t WIFI_CONNECT_TIMEOUT_MS = 30000;
@@ -39,6 +48,7 @@ static const uint32_t WEATHER_RETRY_INTERVAL_MS = 20000;
 static device_config_t s_device_config;
 static app_runtime_state_t s_runtime_state;
 static SemaphoreHandle_t s_runtime_mutex;
+static bool s_popup_visible = false;
 
 static void log_device_clock(const char *context)
 {
@@ -94,10 +104,10 @@ static void runtime_state_seed(void)
     s_runtime_state.weather_status,
     sizeof(s_runtime_state.weather_status),
     !s_device_config.wifi_ready
-      ? "No Wi-Fi profile found. Tap 'Set Up Wi-Fi' to connect."
+      ? tr("No Wi-Fi profile found. Tap 'Set Up Wi-Fi' to connect.")
       : (s_device_config.location_ready
-          ? "Stored Wi-Fi profile found. Connecting for time sync and live weather..."
-          : "Stored Wi-Fi profile found. Finish location setup for local weather.")
+          ? tr("Stored Wi-Fi profile found. Connecting for time sync and live weather...")
+          : tr("Stored Wi-Fi profile found. Finish location setup for local weather."))
   );
 }
 
@@ -199,16 +209,39 @@ static void ui_heartbeat_task(void *arg)
     vTaskDelay(delay_ticks);
     uptime_seconds += 1;
 
-    /* Static, not on this task's 4 KB stack: the runtime state carries the
-     * full weather snapshot including the conditions summary. Only this
-     * task touches it. */
     static app_runtime_state_t runtime_snapshot;
     runtime_state_snapshot(&runtime_snapshot);
 
-    if (bsp_display_lock(UI_HEARTBEAT_LOCK_TIMEOUT_MS) == ESP_OK) {
+    /* Holding BOOT for DEVICE_RESET_HOLD_S erases all settings (also when the
+     * screen is unusable); the screen shows a countdown while it is held. */
+    const uint32_t reset_held_s = device_reset_button_poll();
+
+    esp_err_t lock_err = bsp_display_lock(UI_HEARTBEAT_LOCK_TIMEOUT_MS);
+    if (lock_err == ESP_OK) {
       app_ui_update_runtime(&s_device_config, &runtime_snapshot, uptime_seconds);
+
+      bool ringing = audio_alarm_is_ringing();
+      if (ringing && !s_popup_visible) {
+        show_alarm_ring_popup();
+        s_popup_visible = true;
+      } else if (!ringing && s_popup_visible) {
+        hide_alarm_ring_popup();
+        s_popup_visible = false;
+      }
+
+      update_reset_countdown(reset_held_s);
+
       bsp_display_unlock();
+    } else {
+      ESP_LOGW(TAG, "UI heartbeat lock timeout");
     }
+
+    audio_alarm_check();
+
+    static const char *const radio_names[] = { "off", "connecting", "playing", "failed", "audio_failed" };
+    const radio_state_t radio_state = audio_radio_get_state();
+    heap_diag_periodic(uptime_seconds,
+                       (size_t) radio_state < sizeof(radio_names) / sizeof(radio_names[0]) ? radio_names[radio_state] : "?");
   }
 }
 
@@ -238,7 +271,7 @@ static void weather_service_task(void *arg)
         false,
         NULL,
         false,
-        "No Wi-Fi profile found. Tap 'Set Up Wi-Fi' to connect."
+        tr("No Wi-Fi profile found. Tap 'Set Up Wi-Fi' to connect.")
       );
       vTaskDelay(retry_delay_ticks);
       continue;
@@ -254,7 +287,7 @@ static void weather_service_task(void *arg)
         false,
         NULL,
         false,
-        "Connecting to Wi-Fi..."
+        tr("Connecting to Wi-Fi...")
       );
 
       esp_err_t err = connectivity_init(&s_device_config);
@@ -283,7 +316,7 @@ static void weather_service_task(void *arg)
         false,
         NULL,
         true,
-        "Connecting to Wi-Fi..."
+        tr("Connecting to Wi-Fi...")
       );
 
       esp_err_t err = connectivity_wait_for_wifi(wifi_timeout_ticks);
@@ -295,13 +328,15 @@ static void weather_service_task(void *arg)
           false,
           NULL,
           true,
-          "Still trying to join Wi-Fi..."
+          tr("Still trying to join Wi-Fi...")
         );
         vTaskDelay(retry_delay_ticks);
         continue;
       }
 
       ESP_LOGI(TAG, "Wi-Fi association completed");
+      heap_diag("after Wi-Fi up");
+      discovery_start_mdns(&s_device_config);   /* http://weerklok-<room>.local/ */
       time_synced = connectivity_is_time_valid();
     }
 
@@ -345,13 +380,13 @@ static void weather_service_task(void *arg)
         false,
         NULL,
         false,
-        "Set your location to enable local weather."
+        tr("Set your location to enable local weather.")
       );
       vTaskDelay(retry_delay_ticks);
       continue;
     }
 
-    runtime_state_update(true, true, true, NULL, false, "Fetching live weather...");
+    runtime_state_update(true, true, true, NULL, false, tr("Fetching live weather..."));
     ESP_LOGI(
       TAG,
       "Requesting live weather for %s,%s (%s units)",
@@ -361,6 +396,7 @@ static void weather_service_task(void *arg)
     );
 
     app_weather_snapshot_t weather_snapshot = {0};
+    heap_diag("before weather fetch");
     esp_err_t weather_err = weather_client_fetch(&s_device_config, &weather_snapshot);
     if (weather_err != ESP_OK) {
       bool had_previous_weather = runtime_state_has_valid_weather();
@@ -372,8 +408,8 @@ static void weather_service_task(void *arg)
         NULL,
         true,
         had_previous_weather
-          ? "Weather refresh failed. Showing last update until retry."
-          : "Weather request failed. Retrying..."
+          ? tr("Weather refresh failed. Showing last update until retry.")
+          : tr("Weather request failed. Retrying...")
       );
       vTaskDelay(retry_delay_ticks);
       continue;
@@ -382,7 +418,7 @@ static void weather_service_task(void *arg)
     runtime_state_update(true, true, false, &weather_snapshot, false, "");
     ESP_LOGI(
       TAG,
-      "Live weather updated (%d°, H:%d° L:%d°)",
+      "Live weather updated (%d\u00b0, H:%d\u00b0 L:%d\u00b0)",
       weather_snapshot.temp,
       weather_snapshot.high,
       weather_snapshot.low
@@ -393,8 +429,10 @@ static void weather_service_task(void *arg)
 
 void app_main(void)
 {
+  heap_diag("app_main start");
   ESP_ERROR_CHECK(init_nvs());
   ESP_ERROR_CHECK(device_config_load_or_init(&s_device_config));
+  i18n_set_language_code(s_device_config.language);   /* before the UI and weather text are built */
   connectivity_apply_timezone(s_device_config.timezone);
   log_device_clock("Clock after boot timezone apply");
 
@@ -406,6 +444,15 @@ void app_main(void)
   runtime_state_seed();
   ESP_ERROR_CHECK(connectivity_prepare_runtime());
   ESP_ERROR_CHECK(message_service_init(&s_device_config));
+  ESP_ERROR_CHECK(radio_stations_init());   /* before audio_alarm_init: it clamps the saved station index */
+  ESP_ERROR_CHECK(audio_alarm_init());
+  if (radio_web_register(message_service_http_server()) != ESP_OK) {
+    ESP_LOGW(TAG, "Radio web API unavailable");   /* not fatal: the clock and radio still work */
+  }
+  if (settings_web_register(message_service_http_server(), &s_device_config) != ESP_OK) {
+    ESP_LOGW(TAG, "Settings web API unavailable");
+  }
+  heap_diag("after audio_alarm_init");
 
   ESP_LOGI(
     TAG,
@@ -423,6 +470,7 @@ void app_main(void)
     return;
   }
   (void) display;
+  heap_diag("after bsp_display_start");
 
   bool touch_ready = (bsp_display_get_input_dev() != NULL);
 
@@ -487,6 +535,7 @@ void app_main(void)
   }
 
   ESP_LOGI(TAG, "Display ready, touch %s", touch_ready ? "detected" : "not detected");
+  heap_diag("after boot screen");
 
   BaseType_t ui_task_ok = xTaskCreate(
     ui_heartbeat_task,
