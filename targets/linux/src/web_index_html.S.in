@@ -1,0 +1,11 @@
+/* The clock's web page from targets/esp32-p4/main/web/index.html, with the
+ * symbol names ESP-IDF's EMBED_TXTFILES gives it (plus a closing NUL). */
+    .section .rodata
+    .global _binary_index_html_start
+    .global _binary_index_html_end
+    .balign 4
+_binary_index_html_start:
+    .incbin "@ESP_MAIN@/web/index.html"
+_binary_index_html_end:
+    .byte 0
+    .section .note.GNU-stack,"",%progbits

@@ -27,6 +27,8 @@
 #include "message_service.h"
 #include "nvs_flash.h"
 #include "radio_stations.h"
+#include "radio_web.h"
+#include "settings_web.h"
 
 #include "platform.h"
 #include "weather_service.h"
@@ -250,7 +252,6 @@ int main(int argc, char **argv)
       connectivity_current_ssid(s_config.wifi_ssid, sizeof(s_config.wifi_ssid));
     }
   }
-  stubs_set_demo(s_demo);
   i18n_set_language_code(s_config.language);
   connectivity_apply_timezone(s_config.timezone);
   if (radio_stations_init() != ESP_OK) {
@@ -274,7 +275,21 @@ int main(int argc, char **argv)
   lv_indev_set_read_cb(s_indev, pointer_read_cb);
 
   if (!s_demo) {
+    connectivity_linux_apply_wifi(&s_config);
     weather_service_start(&s_config);
+  }
+
+  /* Web page (Messages / Settings / Radio tabs) and messaging between clocks,
+   * as on the ESP32: message_service starts the server, the others add pages. */
+  if (message_service_init(&s_config) == ESP_OK) {
+    if (radio_web_register(message_service_http_server()) != ESP_OK) {
+      ESP_LOGW(TAG, "Radio web API could not be registered");
+    }
+    if (settings_web_register(message_service_http_server(), &s_config) != ESP_OK) {
+      ESP_LOGW(TAG, "Settings web API could not be registered");
+    }
+  } else {
+    ESP_LOGW(TAG, "Web page and messaging could not be started");
   }
 
   bsp_display_lock(0);

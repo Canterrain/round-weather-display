@@ -1,4 +1,4 @@
-/* esp_http_client (GET only) on libcurl. HTTPS uses the system CA store.
+/* esp_http_client on libcurl. HTTPS uses the system CA store.
  *
  * For tests without internet, RWD_HTTP_REWRITE="https://api.open-meteo.com=http://127.0.0.1:8099"
  * replaces a URL prefix (several pairs separated by ';'). */
@@ -20,6 +20,10 @@ struct esp_http_client {
   long status;
   int64_t content_length;
   bool aborted;
+  esp_http_client_method_t method;
+  struct curl_slist *headers;
+  const char *post_data;   /* not copied, like on the ESP32: must stay valid until perform */
+  int post_len;
 };
 
 esp_err_t esp_crt_bundle_attach(void *conf)
@@ -71,6 +75,7 @@ esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *co
   client->config = *config;
   client->url = rewrite_url(config->url);
   client->content_length = -1;
+  client->method = config->method;
   return client;
 }
 
@@ -94,6 +99,35 @@ static size_t on_data(char *ptr, size_t size, size_t nmemb, void *userdata)
   return len;
 }
 
+esp_err_t esp_http_client_set_method(esp_http_client_handle_t client, esp_http_client_method_t method)
+{
+  if (client == NULL) return ESP_ERR_INVALID_ARG;
+  client->method = method;
+  return ESP_OK;
+}
+
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char *key, const char *value)
+{
+  if (client == NULL || key == NULL || value == NULL) return ESP_ERR_INVALID_ARG;
+  size_t len = strlen(key) + strlen(value) + 3;
+  char *line = malloc(len);
+  if (line == NULL) return ESP_ERR_NO_MEM;
+  snprintf(line, len, "%s: %s", key, value);
+  struct curl_slist *next = curl_slist_append(client->headers, line);
+  free(line);
+  if (next == NULL) return ESP_ERR_NO_MEM;
+  client->headers = next;
+  return ESP_OK;
+}
+
+esp_err_t esp_http_client_set_post_field(esp_http_client_handle_t client, const char *data, int len)
+{
+  if (client == NULL) return ESP_ERR_INVALID_ARG;
+  client->post_data = data;
+  client->post_len = data != NULL ? len : 0;
+  return ESP_OK;
+}
+
 esp_err_t esp_http_client_perform(esp_http_client_handle_t client)
 {
   if (client == NULL) {
@@ -115,6 +149,23 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client)
   curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");   /* gzip if the server offers it */
   curl_easy_setopt(curl, CURLOPT_USERAGENT,
                    client->config.user_agent ? client->config.user_agent : "round-weather-clock/linux");
+
+  static const char *const method_names[] = { "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD" };
+  if (client->post_data != NULL || client->method == HTTP_METHOD_POST) {
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, client->post_data ? client->post_data : "");
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long) client->post_len);
+  }
+  if (client->method == HTTP_METHOD_HEAD) {
+    curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+  } else if (client->method != HTTP_METHOD_GET && client->method != HTTP_METHOD_POST
+             && (unsigned) client->method < sizeof(method_names) / sizeof(method_names[0])) {
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method_names[client->method]);
+  } else if (client->method == HTTP_METHOD_GET && client->post_data != NULL) {
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "GET");
+  }
+  if (client->headers != NULL) {
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, client->headers);
+  }
 
   CURLcode rc = curl_easy_perform(curl);
   curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &client->status);
@@ -146,6 +197,7 @@ int64_t esp_http_client_get_content_length(esp_http_client_handle_t client)
 esp_err_t esp_http_client_cleanup(esp_http_client_handle_t client)
 {
   if (client != NULL) {
+    curl_slist_free_all(client->headers);
     free(client->url);
     free(client);
   }

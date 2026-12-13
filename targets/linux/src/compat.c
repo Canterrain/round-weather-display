@@ -5,11 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/random.h>
 #include <unistd.h>
 
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -279,3 +281,133 @@ esp_err_t bsp_display_brightness_set(int brightness_percent)
 int bsp_display_brightness_get(void) { return s_brightness; }
 esp_err_t bsp_display_backlight_on(void) { return bsp_display_brightness_set(100); }
 esp_err_t bsp_display_backlight_off(void) { return bsp_display_brightness_set(0); }
+
+/* ---- esp_timer (one thread per timer) ---------------------------------------- */
+
+struct esp_timer {
+  esp_timer_create_args_t args;
+  pthread_mutex_t mutex;
+  pthread_cond_t cond;
+  bool armed;
+  bool deleted;
+  uint64_t period_us;          /* 0 = one-shot */
+  struct timespec deadline;    /* CLOCK_MONOTONIC */
+};
+
+static void deadline_from_now(struct timespec *ts, uint64_t us)
+{
+  clock_gettime(CLOCK_MONOTONIC, ts);
+  ts->tv_sec += (time_t) (us / 1000000);
+  ts->tv_nsec += (long) (us % 1000000) * 1000;
+  if (ts->tv_nsec >= 1000000000L) {
+    ts->tv_sec += 1;
+    ts->tv_nsec -= 1000000000L;
+  }
+}
+
+static void *timer_thread(void *p)
+{
+  struct esp_timer *t = p;
+  pthread_mutex_lock(&t->mutex);
+  while (!t->deleted) {
+    if (!t->armed) {
+      pthread_cond_wait(&t->cond, &t->mutex);
+      continue;
+    }
+    int rc = pthread_cond_timedwait(&t->cond, &t->mutex, &t->deadline);
+    if (rc == ETIMEDOUT && t->armed && !t->deleted) {
+      if (t->period_us > 0) {
+        deadline_from_now(&t->deadline, t->period_us);
+      } else {
+        t->armed = false;
+      }
+      pthread_mutex_unlock(&t->mutex);
+      t->args.callback(t->args.arg);
+      pthread_mutex_lock(&t->mutex);
+    }
+  }
+  pthread_mutex_unlock(&t->mutex);
+  pthread_mutex_destroy(&t->mutex);
+  pthread_cond_destroy(&t->cond);
+  free(t);
+  return NULL;
+}
+
+esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out_handle)
+{
+  if (args == NULL || args->callback == NULL || out_handle == NULL) return ESP_ERR_INVALID_ARG;
+  struct esp_timer *t = calloc(1, sizeof(*t));
+  if (t == NULL) return ESP_ERR_NO_MEM;
+  t->args = *args;
+  pthread_mutex_init(&t->mutex, NULL);
+  pthread_condattr_t ca;
+  pthread_condattr_init(&ca);
+  pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+  pthread_cond_init(&t->cond, &ca);
+  pthread_condattr_destroy(&ca);
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, timer_thread, t) != 0) {
+    free(t);
+    return ESP_ERR_NO_MEM;
+  }
+  pthread_detach(thread);
+  *out_handle = t;
+  return ESP_OK;
+}
+
+static esp_err_t timer_arm(esp_timer_handle_t t, uint64_t us, uint64_t period)
+{
+  if (t == NULL) return ESP_ERR_INVALID_ARG;
+  pthread_mutex_lock(&t->mutex);
+  esp_err_t err = t->armed ? ESP_ERR_INVALID_STATE : ESP_OK;
+  if (err == ESP_OK) {
+    t->armed = true;
+    t->period_us = period;
+    deadline_from_now(&t->deadline, us);
+    pthread_cond_signal(&t->cond);
+  }
+  pthread_mutex_unlock(&t->mutex);
+  return err;
+}
+
+esp_err_t esp_timer_start_once(esp_timer_handle_t timer, uint64_t timeout_us)
+{
+  return timer_arm(timer, timeout_us, 0);
+}
+
+esp_err_t esp_timer_start_periodic(esp_timer_handle_t timer, uint64_t period_us)
+{
+  return timer_arm(timer, period_us, period_us);
+}
+
+esp_err_t esp_timer_stop(esp_timer_handle_t t)
+{
+  if (t == NULL) return ESP_ERR_INVALID_ARG;
+  pthread_mutex_lock(&t->mutex);
+  esp_err_t err = t->armed ? ESP_OK : ESP_ERR_INVALID_STATE;
+  t->armed = false;
+  pthread_cond_signal(&t->cond);
+  pthread_mutex_unlock(&t->mutex);
+  return err;
+}
+
+esp_err_t esp_timer_delete(esp_timer_handle_t t)
+{
+  if (t == NULL) return ESP_ERR_INVALID_ARG;
+  pthread_mutex_lock(&t->mutex);
+  t->deleted = true;
+  pthread_cond_signal(&t->cond);
+  pthread_mutex_unlock(&t->mutex);
+  return ESP_OK;
+}
+
+/* ---- esp_random ---------------------------------------------------------------- */
+
+uint32_t esp_random(void)
+{
+  uint32_t value;
+  if (getrandom(&value, sizeof(value), 0) != (ssize_t) sizeof(value)) {
+    value = (uint32_t) random() ^ (uint32_t) esp_timer_get_time();
+  }
+  return value;
+}

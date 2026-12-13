@@ -1,12 +1,14 @@
 cmake_minimum_required(VERSION 3.16)
-project(round_weather_display_linux C)
+project(round_weather_display_linux C ASM)
 
 # -----------------------------------------------------------------------------
 # Linux target: runs the ESP32-P4 clock UI (targets/esp32-p4/main) unchanged on
 # a Raspberry Pi or a desktop PC. Only the platform layer differs:
 #   - ESP-IDF / FreeRTOS / BSP calls are mapped onto POSIX by compat/ + src/compat.c
 #   - NVS is a small file store (src/nvs_file.c)
-#   - esp_http_client is libcurl (src/http_client_curl.c)
+#   - esp_http_client is libcurl (src/http_client_curl.c), esp_http_server is
+#     a small socket server (src/http_server.c)
+#   - Wi-Fi goes through NetworkManager (src/connectivity_linux.c)
 #   - the screen is DRM/KMS (Pi, no desktop needed) or an SDL window (PC)
 #
 # See README.md for build and run instructions.
@@ -75,8 +77,11 @@ set(SHARED_UI_SOURCES
   ${ESP_MAIN}/i18n.c
   ${ESP_MAIN}/location_lookup.c
   ${ESP_MAIN}/location_scoring.c
+  ${ESP_MAIN}/message_service.c
   ${ESP_MAIN}/night_schedule.c
   ${ESP_MAIN}/radio_stations.c
+  ${ESP_MAIN}/radio_web.c
+  ${ESP_MAIN}/settings_web.c
   ${ESP_MAIN}/storm_conditions.c
   ${ESP_MAIN}/weather_client.c
   ${ESP_MAIN}/weather_icon_names.c
@@ -90,8 +95,15 @@ set(LINUX_SOURCES
   src/demo_data.c
   src/round_sim.c
   src/http_client_curl.c
+  src/http_server.c
+  src/connectivity_linux.c
   src/weather_service.c
+  ${CMAKE_CURRENT_BINARY_DIR}/web_index_html.S
 )
+# The web page, embedded like EMBED_TXTFILES does on the ESP32
+# (symbols _binary_index_html_start / _end).
+configure_file(src/web_index_html.S.in ${CMAKE_CURRENT_BINARY_DIR}/web_index_html.S @ONLY)
+set_property(SOURCE ${CMAKE_CURRENT_BINARY_DIR}/web_index_html.S APPEND PROPERTY OBJECT_DEPENDS ${ESP_MAIN}/web/index.html)
 find_package(CURL REQUIRED)
 
 if(RWD_WITH_SDL)

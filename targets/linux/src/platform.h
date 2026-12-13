@@ -71,5 +71,6 @@ void evdev_shutdown(void);
 #include "device_config.h"
 void demo_config_fill(device_config_t *config);
 void demo_runtime_fill(const device_config_t *config, app_runtime_state_t *runtime);
-void stubs_set_demo(bool demo);
 void connectivity_current_ssid(char *out, size_t out_size);
+/* Joins the Wi-Fi network in `config` if it was changed on the clock (connectivity_linux.c). */
+void connectivity_linux_apply_wifi(const device_config_t *config);

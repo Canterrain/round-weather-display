@@ -9,12 +9,14 @@ Runs the **ESP32-P4 clock UI** on Linux: the same `app_ui*.c` sources from
 | Touch | panel touch controller | any touch screen or mouse via evdev / SDL |
 | Settings | NVS flash | files in `~/.local/share/round-weather-clock/nvs` |
 | HTTPS (weather, location) | `esp_http_client` | libcurl (`src/http_client_curl.c`) |
+| Web page / message API | `esp_http_server` | small socket server (`src/http_server.c`) |
+| Wi-Fi | ESP Wi-Fi | NetworkManager via `nmcli` (`src/connectivity_linux.c`) |
 | FreeRTOS, `esp_*` | ESP-IDF | POSIX shims in `compat/` and `src/compat.c` |
 
-> **Status: step 2.** All screens, settings, live weather from Open-Meteo and
-> the location lookup work, with the same code as the ESP32. Not yet ported:
-> Wi-Fi setup from the clock (Linux joins the network itself), the web page,
-> messaging between clocks and audio (alarm/radio are silent).
+> **Status: step 3.** All screens, settings, live weather, location lookup,
+> Wi-Fi setup, the web page (Messages / Settings / Radio) and messaging between
+> clocks work, with the same code as the ESP32. Not yet ported: audio
+> (alarm and radio are silent).
 
 ## Build
 
@@ -56,6 +58,27 @@ build skips the window backend by itself (or pass `-DRWD_WITH_SDL=OFF`).
 location, like the ESP32 does. Type a city (e.g. `Amsterdam,NL`) on the
 on-screen keyboard and confirm; the clock looks it up, saves it and restarts.
 Change it later under Settings (swipe down) → Weather Location.
+
+**Web page:** open `http://<hostname>.local/` (the Pi's own name, e.g.
+`http://zero2w.local/`) or the address shown under Settings → Web Page.
+
+**Port 80.** The web page and messaging between clocks use port 80, like the
+ESP32 (other clocks always connect to port 80). Linux only lets root use it
+unless you allow it once:
+
+```bash
+echo 'net.ipv4.ip_unprivileged_port_start=80' | sudo tee /etc/sysctl.d/90-round-weather-clock.conf
+sudo sysctl --system
+```
+
+Without that the page runs on port 8080 (the address on the clock shows it),
+but messages can't be shared with other clocks. `RWD_HTTP_PORT=8088` picks
+another port for testing.
+
+**Wi-Fi:** Linux keeps using the network it is already on. Choosing a network
+under Settings → Wi-Fi on the clock hands it to NetworkManager after the
+restart. If the log says *Not allowed to change Wi-Fi*, the user needs
+NetworkManager rights (the default Pi user has them; in the `netdev` group).
 
 **Mouse = finger.** Click is a tap, drag with the button held is a swipe
 (left: forecast → conditions → radio, right: messages, down: settings).

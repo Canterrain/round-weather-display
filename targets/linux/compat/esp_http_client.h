@@ -1,6 +1,6 @@
 #pragma once
-/* The part of ESP-IDF's esp_http_client the shared sources use (GET with a
- * data callback), implemented with libcurl in src/http_client_curl.c. */
+/* The part of ESP-IDF's esp_http_client the shared sources use (requests with
+ * a data callback), implemented with libcurl in src/http_client_curl.c. */
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
@@ -29,6 +29,15 @@ typedef struct {
 
 typedef esp_err_t (*http_event_handle_cb)(esp_http_client_event_t *evt);
 
+typedef enum {
+  HTTP_METHOD_GET = 0,
+  HTTP_METHOD_POST,
+  HTTP_METHOD_PUT,
+  HTTP_METHOD_PATCH,
+  HTTP_METHOD_DELETE,
+  HTTP_METHOD_HEAD,
+} esp_http_client_method_t;
+
 typedef struct {
   const char *url;
   http_event_handle_cb event_handler;
@@ -40,9 +49,13 @@ typedef struct {
   const char *user_agent;
   int max_redirection_count;
   int disable_auto_redirect;
+  esp_http_client_method_t method;
 } esp_http_client_config_t;
 
 esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t *config);
+esp_err_t esp_http_client_set_method(esp_http_client_handle_t client, esp_http_client_method_t method);
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t client, const char *key, const char *value);
+esp_err_t esp_http_client_set_post_field(esp_http_client_handle_t client, const char *data, int len);
 esp_err_t esp_http_client_perform(esp_http_client_handle_t client);
 int esp_http_client_get_status_code(esp_http_client_handle_t client);
 int64_t esp_http_client_get_content_length(esp_http_client_handle_t client);
