@@ -1,0 +1,61 @@
+# Linux target (Raspberry Pi / PC)
+
+Runs the **ESP32-P4 clock UI** on Linux: the same `app_ui*.c` sources from
+`targets/esp32-p4/main`, unchanged. Only the platform layer is new:
+
+| | ESP32-P4 | Linux |
+|---|---|---|
+| Screen | DSI panel via the Waveshare BSP | DRM/KMS (Pi OS Lite, no desktop) or an SDL window (PC) |
+| Touch | panel touch controller | any touch screen or mouse via evdev / SDL |
+| Settings | NVS flash | files in `~/.local/share/round-weather-clock/nvs` |
+| FreeRTOS, `esp_*` | ESP-IDF | POSIX shims in `compat/` and `src/compat.c` |
+
+> **Status: step 1.** All screens work, with made-up demo weather and one demo
+> message. Not yet ported: weather download, location lookup, Wi-Fi setup,
+> the web page, messaging between clocks and audio (alarm/radio are silent).
+
+## Build
+
+Needs the same LVGL (9.6.0) as the ESP32 build; CMake downloads it and cJSON
+from GitHub on the first run.
+
+On Raspberry Pi OS Lite (64-bit) or Debian/Ubuntu:
+
+```bash
+sudo apt install -y git cmake build-essential pkg-config libdrm-dev libsdl2-dev
+cd targets/linux
+cmake -S . -B build
+cmake --build build -j4
+```
+
+The first build takes a while (the clock images are large C files). Build on a
+Pi 5 or a PC rather than a Pi Zero 2 W; the arm64 program from a Pi 5 runs on
+a Zero 2 W with the same OS. Without a desktop the SDL part isn't needed:
+`cmake -S . -B build -DRWD_WITH_SDL=OFF` (then `libsdl2-dev` isn't needed either).
+
+## Run
+
+```bash
+./build/round-weather-clock                 # picks sdl on a desktop, drm without
+./build/round-weather-clock --backend drm   # Pi OS Lite, from the console or over SSH
+./build/round-weather-clock --backend sdl   # window on a PC
+```
+
+| Option | |
+|---|---|
+| `--sim` / `--no-sim` | Round simulation on/off: the picture is cut round and gets a bezel ring, so you see the real proportions on a square screen. Default on, except with drm on the real 800×800 round screen. |
+| `--scale X` | Size on screen. `1` = one screen pixel per clock pixel (fits a 1080p monitor). For true size, measure the circle and scale to the real panel (about 8.6 cm across). |
+| `--no-demo` | No demo weather or message. |
+| `--data-dir DIR` | Where settings are kept. |
+| `--snapshot FILE.bmp` | Save a screenshot after `--snapshot-after` ms (default 3000) and quit. |
+| `-v` | More logging. |
+
+**Mouse = finger.** Click is a tap, drag with the button held is a swipe
+(left: forecast → conditions → radio, right: messages, down: settings).
+With drm a round cursor is shown when a mouse is connected.
+
+**In the SDL window:** `+` / `-` resize, `S` screenshot, `Q` or `Esc` quit.
+
+With drm the user needs to be in the `video` and `input` groups (the default
+Pi user is), and no desktop may be running on that screen. Night shift dims
+the picture itself, as an HDMI screen has no backlight the program can set.
