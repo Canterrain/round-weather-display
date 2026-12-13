@@ -11,12 +11,13 @@ Runs the **ESP32-P4 clock UI** on Linux: the same `app_ui*.c` sources from
 | HTTPS (weather, location) | `esp_http_client` | libcurl (`src/http_client_curl.c`) |
 | Web page / message API | `esp_http_server` | small socket server (`src/http_server.c`) |
 | Wi-Fi | ESP Wi-Fi | NetworkManager via `nmcli` (`src/connectivity_linux.c`) |
+| Sound (alarm, radio) | ES8311 codec over I2S | ALSA (`src/audio_beep_linux.c`) |
 | FreeRTOS, `esp_*` | ESP-IDF | POSIX shims in `compat/` and `src/compat.c` |
 
-> **Status: step 3.** All screens, settings, live weather, location lookup,
-> Wi-Fi setup, the web page (Messages / Settings / Radio) and messaging between
-> clocks work, with the same code as the ESP32. Not yet ported: audio
-> (alarm and radio are silent).
+> **Status: step 4.** Everything the ESP32 clock does runs on Linux with the
+> same code: screens, settings, live weather, location lookup, Wi-Fi setup,
+> the web page (Messages / Settings / Radio), messaging between clocks, the
+> alarm (beep or radio) and internet radio.
 
 ## Build
 
@@ -26,7 +27,7 @@ from GitHub on the first run.
 On Raspberry Pi OS Lite (64-bit) or Debian/Ubuntu:
 
 ```bash
-sudo apt install -y git cmake build-essential pkg-config libdrm-dev libcurl4-openssl-dev libsdl2-dev
+sudo apt install -y git cmake build-essential pkg-config libdrm-dev libcurl4-openssl-dev libasound2-dev libsdl2-dev
 cd targets/linux
 cmake -S . -B build
 cmake --build build -j4
@@ -50,6 +51,7 @@ build skips the window backend by itself (or pass `-DRWD_WITH_SDL=OFF`).
 | `--sim` / `--no-sim` | Round simulation on/off: the picture is cut round and gets a bezel ring, so you see the real proportions on a square screen. Default on, except with drm on the real 800×800 round screen. |
 | `--scale X` | Size on screen. `1` = one screen pixel per clock pixel (fits a 1080p monitor). For true size, measure the circle and scale to the real panel (about 8.6 cm across). |
 | `--demo` | Made-up weather and a demo message instead of Open-Meteo (no internet needed). |
+| `--audio DEVICE` | ALSA device for alarm and radio (see *Sound*). |
 | `--data-dir DIR` | Where settings are kept. |
 | `--snapshot FILE.bmp` | Save a screenshot after `--snapshot-after` ms (default 3000) and quit. |
 | `-v` | More logging. |
@@ -79,6 +81,13 @@ another port for testing.
 under Settings → Wi-Fi on the clock hands it to NetworkManager after the
 restart. If the log says *Not allowed to change Wi-Fi*, the user needs
 NetworkManager rights (the default Pi user has them; in the `netdev` group).
+
+**Sound:** alarm and radio use the first USB sound card (a USB-to-jack
+adapter works fine), otherwise ALSA's `default` (HDMI, or an I2S amplifier
+board set up in `/boot/firmware/config.txt`). Pick one with `--audio`, using
+a name from `aplay -l`, e.g. `--audio plughw:CARD=Device,DEV=0`. The volume
+arc on the clock and the web page work as on the ESP32; set the device's own
+volume once with `alsamixer -c Device`. Like the ESP32, only MP3 streams play.
 
 **Mouse = finger.** Click is a tap, drag with the button held is a swipe
 (left: forecast → conditions → radio, right: messages, down: settings).

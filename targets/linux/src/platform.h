@@ -74,3 +74,5 @@ void demo_runtime_fill(const device_config_t *config, app_runtime_state_t *runti
 void connectivity_current_ssid(char *out, size_t out_size);
 /* Joins the Wi-Fi network in `config` if it was changed on the clock (connectivity_linux.c). */
 void connectivity_linux_apply_wifi(const device_config_t *config);
+/* ALSA device for sound, e.g. "plughw:CARD=Device,DEV=0"; empty = automatic (audio_beep_linux.c). */
+void audio_beep_linux_set_device(const char *device);

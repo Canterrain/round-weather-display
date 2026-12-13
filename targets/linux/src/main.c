@@ -140,6 +140,8 @@ static void heartbeat_cb(lv_timer_t *timer)
     s_popup_visible = false;
   }
   update_reset_countdown(device_reset_button_poll());
+
+  audio_alarm_check();   /* starts the alarm at its minute, ends snooze */
 }
 
 /* ---- options ---------------------------------------------------------------------- */
@@ -156,6 +158,8 @@ static void usage(const char *argv0)
     "  --scale X           size of the clock on screen; 1 = one pixel per pixel,\n"
     "                      0.5 = half size (to match the real 8.6 cm round screen)\n"
     "  --demo              made-up weather and a message instead of Open-Meteo\n"
+    "  --audio DEVICE      ALSA device for alarm and radio, e.g. plughw:CARD=Device,DEV=0\n"
+    "                      (default: the first USB sound card, else 'default')\n"
     "  --data-dir DIR      where settings are kept (default ~/.local/share/round-weather-clock)\n"
     "  --snapshot FILE     save a screenshot (.bmp) after --snapshot-after ms and quit\n"
     "  --snapshot-after MS default 3000\n"
@@ -208,6 +212,7 @@ int main(int argc, char **argv)
     { "scale", required_argument, NULL, 's' },
     { "demo", no_argument, NULL, 'D' },
     { "data-dir", required_argument, NULL, 'd' },
+    { "audio", required_argument, NULL, 'A' },
     { "snapshot", required_argument, NULL, 'p' },
     { "snapshot-after", required_argument, NULL, 'a' },
     { "help", no_argument, NULL, 'h' },
@@ -222,6 +227,7 @@ int main(int argc, char **argv)
       case 's': scale = strtof(optarg, NULL); break;
       case 'D': s_demo = true; break;
       case 'd': setenv("RWD_DATA_DIR", optarg, 1); break;
+      case 'A': audio_beep_linux_set_device(optarg); break;
       case 'p': snapshot_path = optarg; break;
       case 'a': snapshot_after_ms = (uint32_t) strtoul(optarg, NULL, 10); break;
       case 'v': platform_set_log_level('D'); break;
@@ -254,9 +260,10 @@ int main(int argc, char **argv)
   }
   i18n_set_language_code(s_config.language);
   connectivity_apply_timezone(s_config.timezone);
-  if (radio_stations_init() != ESP_OK) {
+  if (radio_stations_init() != ESP_OK) {   /* before audio_alarm_init, as on the ESP32 */
     ESP_LOGW(TAG, "Radio stations could not be loaded");
   }
+  audio_alarm_init();
 
   /* LVGL with one 800x800 frame that the backend shows after each refresh. */
   lv_init();

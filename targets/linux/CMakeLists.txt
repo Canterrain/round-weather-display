@@ -9,6 +9,7 @@ project(round_weather_display_linux C ASM)
 #   - esp_http_client is libcurl (src/http_client_curl.c), esp_http_server is
 #     a small socket server (src/http_server.c)
 #   - Wi-Fi goes through NetworkManager (src/connectivity_linux.c)
+#   - sound goes to ALSA instead of the ES8311 codec (src/audio_beep_linux.c)
 #   - the screen is DRM/KMS (Pi, no desktop needed) or an SDL window (PC)
 #
 # See README.md for build and run instructions.
@@ -72,6 +73,7 @@ set(SHARED_UI_SOURCES
   ${ESP_MAIN}/app_ui.c
   ${ESP_MAIN}/app_ui_alarm.c
   ${ESP_MAIN}/app_ui_device.c
+  ${ESP_MAIN}/audio_alarm.c
   ${ESP_MAIN}/device_config.c
   ${ESP_MAIN}/forecast_representative.c
   ${ESP_MAIN}/i18n.c
@@ -96,6 +98,7 @@ set(LINUX_SOURCES
   src/round_sim.c
   src/http_client_curl.c
   src/http_server.c
+  src/audio_beep_linux.c
   src/connectivity_linux.c
   src/weather_service.c
   ${CMAKE_CURRENT_BINARY_DIR}/web_index_html.S
@@ -105,6 +108,7 @@ set(LINUX_SOURCES
 configure_file(src/web_index_html.S.in ${CMAKE_CURRENT_BINARY_DIR}/web_index_html.S @ONLY)
 set_property(SOURCE ${CMAKE_CURRENT_BINARY_DIR}/web_index_html.S APPEND PROPERTY OBJECT_DEPENDS ${ESP_MAIN}/web/index.html)
 find_package(CURL REQUIRED)
+find_package(ALSA REQUIRED)
 
 if(RWD_WITH_SDL)
   find_package(PkgConfig REQUIRED)
@@ -129,7 +133,7 @@ target_include_directories(round-weather-clock PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/compat
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${ESP_MAIN})
-target_link_libraries(round-weather-clock PRIVATE rwd_assets lvgl cjson CURL::libcurl pthread m)
+target_link_libraries(round-weather-clock PRIVATE rwd_assets lvgl cjson CURL::libcurl ALSA::ALSA pthread m)
 # The shared UI still uses some LVGL calls that 9.6 marks deprecated (same on the ESP32).
 set_source_files_properties(${SHARED_UI_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
 if(RWD_WITH_SDL)

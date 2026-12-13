@@ -1,7 +1,6 @@
-/* Stand-ins for the ESP32 modules that are not ported yet (audio) or that
- * Linux mostly does itself (device discovery: avahi already announces
- * <hostname>.local). Same API as targets/esp32-p4/main, so the shared code
- * runs unchanged. */
+/* Device discovery and factory reset for Linux. mDNS is left to avahi, which
+ * Raspberry Pi OS runs and which already announces <hostname>.local; there is
+ * no BOOT button. Same API as targets/esp32-p4/main/device_discovery.c. */
 #include <arpa/inet.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -11,7 +10,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "audio_alarm.h"
 #include "device_discovery.h"
 #include "connectivity.h"
 #include "esp_http_server.h"
@@ -19,83 +17,10 @@
 #include "esp_system.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
-#include "radio_stations.h"
 
 #include "platform.h"
 
 static const char *TAG = "stubs";
-
-/* ---- audio (silent until step 4; settings are kept) ------------------------------ */
-
-static alarm_config_t s_alarm = { .enabled = false, .hour = 7, .minute = 0, .type = ALARM_TYPE_BEEP };
-static uint8_t s_volume = 60;
-static size_t s_station;
-static radio_state_t s_radio_state = RADIO_STATE_OFF;
-static uint32_t s_radio_started_ms;
-
-esp_err_t audio_alarm_set(const alarm_config_t *config)
-{
-  s_alarm = *config;
-  return ESP_OK;
-}
-
-esp_err_t audio_alarm_get(alarm_config_t *config)
-{
-  *config = s_alarm;
-  return ESP_OK;
-}
-
-void audio_alarm_stop(void) {}
-void audio_alarm_snooze(void) {}
-bool audio_alarm_is_ringing(void) { return false; }
-
-size_t audio_radio_station_count(void) { return radio_stations_count(); }
-bool audio_radio_station(size_t index, radio_station_t *out) { return radio_stations_get(index, out); }
-size_t audio_radio_get_station(void) { return s_station; }
-
-esp_err_t audio_radio_set_station(size_t index)
-{
-  if (index >= radio_stations_count()) return ESP_ERR_INVALID_ARG;
-  s_station = index;
-  return ESP_OK;
-}
-
-void audio_radio_stations_changed(const char *previous_url)
-{
-  /* Keep playing the same station if it is still in the list (as on the ESP32). */
-  int index = previous_url != NULL ? radio_stations_find_url(previous_url) : -1;
-  s_station = index >= 0 ? (size_t) index : 0;
-}
-
-esp_err_t audio_radio_start(void)
-{
-  s_radio_state = RADIO_STATE_CONNECTING;
-  s_radio_started_ms = platform_millis();
-  ESP_LOGI(TAG, "Radio would start now (no audio yet on Linux)");
-  return ESP_OK;
-}
-
-void audio_radio_stop(void)
-{
-  s_radio_state = RADIO_STATE_OFF;
-}
-
-radio_state_t audio_radio_get_state(void)
-{
-  if (s_radio_state == RADIO_STATE_CONNECTING && platform_millis() - s_radio_started_ms > 1500) {
-    s_radio_state = RADIO_STATE_PLAYING;   /* pretend, so the radio screen can be tried */
-  }
-  return s_radio_state;
-}
-
-void audio_alarm_set_volume(uint8_t volume, bool persist)
-{
-  (void) persist;
-  s_volume = volume > 100 ? 100 : volume;
-}
-
-uint8_t audio_alarm_get_volume(void) { return s_volume; }
-void audio_alarm_preview_volume(void) {}
 
 /* ---- device discovery ------------------------------------------------------------- */
 

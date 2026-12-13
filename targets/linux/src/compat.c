@@ -167,6 +167,15 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t
   return xTaskCreate(fn, name, stack_depth, arg, priority, out_handle);
 }
 
+TaskHandle_t xTaskCreateStatic(TaskFunction_t fn, const char *name, uint32_t stack_depth, void *arg,
+                               UBaseType_t priority, StackType_t *stack, StaticTask_t *tcb)
+{
+  (void) stack;
+  (void) tcb;
+  TaskHandle_t handle = NULL;
+  return xTaskCreate(fn, name, stack_depth, arg, priority, &handle) == pdPASS ? handle : NULL;
+}
+
 void vTaskDelete(TaskHandle_t task)
 {
   if (task == NULL) {
