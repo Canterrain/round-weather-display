@@ -6,6 +6,7 @@ project(round_weather_display_linux C)
 # a Raspberry Pi or a desktop PC. Only the platform layer differs:
 #   - ESP-IDF / FreeRTOS / BSP calls are mapped onto POSIX by compat/ + src/compat.c
 #   - NVS is a small file store (src/nvs_file.c)
+#   - esp_http_client is libcurl (src/http_client_curl.c)
 #   - the screen is DRM/KMS (Pi, no desktop needed) or an SDL window (PC)
 #
 # See README.md for build and run instructions.
@@ -70,9 +71,14 @@ set(SHARED_UI_SOURCES
   ${ESP_MAIN}/app_ui_alarm.c
   ${ESP_MAIN}/app_ui_device.c
   ${ESP_MAIN}/device_config.c
+  ${ESP_MAIN}/forecast_representative.c
   ${ESP_MAIN}/i18n.c
+  ${ESP_MAIN}/location_lookup.c
+  ${ESP_MAIN}/location_scoring.c
   ${ESP_MAIN}/night_schedule.c
   ${ESP_MAIN}/radio_stations.c
+  ${ESP_MAIN}/storm_conditions.c
+  ${ESP_MAIN}/weather_client.c
   ${ESP_MAIN}/weather_icon_names.c
 )
 
@@ -83,7 +89,10 @@ set(LINUX_SOURCES
   src/stubs.c
   src/demo_data.c
   src/round_sim.c
+  src/http_client_curl.c
+  src/weather_service.c
 )
+find_package(CURL REQUIRED)
 
 if(RWD_WITH_SDL)
   find_package(PkgConfig REQUIRED)
@@ -108,7 +117,7 @@ target_include_directories(round-weather-clock PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/compat
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${ESP_MAIN})
-target_link_libraries(round-weather-clock PRIVATE rwd_assets lvgl cjson pthread m)
+target_link_libraries(round-weather-clock PRIVATE rwd_assets lvgl cjson CURL::libcurl pthread m)
 # The shared UI still uses some LVGL calls that 9.6 marks deprecated (same on the ESP32).
 set_source_files_properties(${SHARED_UI_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
 if(RWD_WITH_SDL)

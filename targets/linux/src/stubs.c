@@ -1,7 +1,7 @@
 /* Step 1 stand-ins for the ESP32 modules that talk to hardware or the network:
- * Wi-Fi, location lookup, messages, audio and device discovery. They keep the
+ * Wi-Fi scanning, messages, audio and device discovery. They keep the
  * same API as targets/esp32-p4/main so app_ui.c runs unchanged; the real Linux
- * versions replace them one by one (weather, Wi-Fi, web page, audio). */
+ * versions replace them one by one (Wi-Fi, web page, audio). */
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -20,7 +20,6 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/task.h"
-#include "location_lookup.h"
 #include "message_service.h"
 #include "nvs_flash.h"
 #include "radio_stations.h"
@@ -79,6 +78,25 @@ bool connectivity_is_wifi_connected(void)
   return connectivity_get_local_ipv4(ip, sizeof(ip));
 }
 
+/* Name of the Wi-Fi network Linux is connected to (NetworkManager), or "". */
+void connectivity_current_ssid(char *out, size_t out_size)
+{
+  out[0] = '\0';
+  FILE *p = popen("nmcli -t -f active,ssid dev wifi 2>/dev/null", "r");
+  if (p == NULL) {
+    return;
+  }
+  char line[160];
+  while (fgets(line, sizeof(line), p) != NULL) {
+    if (strncmp(line, "yes:", 4) == 0) {
+      line[strcspn(line, "\r\n")] = '\0';
+      snprintf(out, out_size, "%s", line + 4);
+      break;
+    }
+  }
+  pclose(p);
+}
+
 bool connectivity_is_time_valid(void)
 {
   return time(NULL) > 1700000000;   /* Linux keeps the clock in sync itself */
@@ -94,17 +112,6 @@ void connectivity_apply_timezone(const char *timezone)
   }
   tzset();
   ESP_LOGI("connectivity", "Applied timezone '%s'", timezone ? timezone : "");
-}
-
-/* ---- location lookup (Open-Meteo geocoding comes in step 2) -------------------- */
-
-esp_err_t location_lookup_resolve(const char *query, location_lookup_result_t *out_result)
-{
-  (void) query;
-  (void) out_result;
-  vTaskDelay(pdMS_TO_TICKS(500));
-  ESP_LOGW(TAG, "Location lookup is not available yet on Linux (step 2)");
-  return ESP_ERR_NOT_SUPPORTED;
 }
 
 /* ---- messages (one demo message until the message service is ported) ----------- */

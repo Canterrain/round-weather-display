@@ -8,11 +8,13 @@ Runs the **ESP32-P4 clock UI** on Linux: the same `app_ui*.c` sources from
 | Screen | DSI panel via the Waveshare BSP | DRM/KMS (Pi OS Lite, no desktop) or an SDL window (PC) |
 | Touch | panel touch controller | any touch screen or mouse via evdev / SDL |
 | Settings | NVS flash | files in `~/.local/share/round-weather-clock/nvs` |
+| HTTPS (weather, location) | `esp_http_client` | libcurl (`src/http_client_curl.c`) |
 | FreeRTOS, `esp_*` | ESP-IDF | POSIX shims in `compat/` and `src/compat.c` |
 
-> **Status: step 1.** All screens work, with made-up demo weather and one demo
-> message. Not yet ported: weather download, location lookup, Wi-Fi setup,
-> the web page, messaging between clocks and audio (alarm/radio are silent).
+> **Status: step 2.** All screens, settings, live weather from Open-Meteo and
+> the location lookup work, with the same code as the ESP32. Not yet ported:
+> Wi-Fi setup from the clock (Linux joins the network itself), the web page,
+> messaging between clocks and audio (alarm/radio are silent).
 
 ## Build
 
@@ -22,7 +24,7 @@ from GitHub on the first run.
 On Raspberry Pi OS Lite (64-bit) or Debian/Ubuntu:
 
 ```bash
-sudo apt install -y git cmake build-essential pkg-config libdrm-dev libsdl2-dev
+sudo apt install -y git cmake build-essential pkg-config libdrm-dev libcurl4-openssl-dev libsdl2-dev
 cd targets/linux
 cmake -S . -B build
 cmake --build build -j4
@@ -45,10 +47,15 @@ build skips the window backend by itself (or pass `-DRWD_WITH_SDL=OFF`).
 |---|---|
 | `--sim` / `--no-sim` | Round simulation on/off: the picture is cut round and gets a bezel ring, so you see the real proportions on a square screen. Default on, except with drm on the real 800×800 round screen. |
 | `--scale X` | Size on screen. `1` = one screen pixel per clock pixel (fits a 1080p monitor). For true size, measure the circle and scale to the real panel (about 8.6 cm across). |
-| `--no-demo` | No demo weather or message. |
+| `--demo` | Made-up weather and a demo message instead of Open-Meteo (no internet needed). |
 | `--data-dir DIR` | Where settings are kept. |
 | `--snapshot FILE.bmp` | Save a screenshot after `--snapshot-after` ms (default 3000) and quit. |
 | `-v` | More logging. |
+
+**First start:** the clock opens *Device Setup* and asks for the weather
+location, like the ESP32 does. Type a city (e.g. `Amsterdam,NL`) on the
+on-screen keyboard and confirm; the clock looks it up, saves it and restarts.
+Change it later under Settings (swipe down) → Weather Location.
 
 **Mouse = finger.** Click is a tap, drag with the button held is a swipe
 (left: forecast → conditions → radio, right: messages, down: settings).

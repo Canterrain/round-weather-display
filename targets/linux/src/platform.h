@@ -1,6 +1,7 @@
 #pragma once
 /* Glue between the Linux main loop, the screen backends and the shared UI. */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define RWD_SCREEN_SIZE 800   /* the clock's round panel: 800 x 800 */
@@ -65,9 +66,10 @@ void evdev_poll(void);
 void evdev_shutdown(void);
 #endif
 
-/* ---- demo data for step 1 (no network yet) ---------------------------------- */
+/* ---- demo data (--demo) and stand-ins (stubs.c) ------------------------------ */
 #include "app_runtime.h"
 #include "device_config.h"
 void demo_config_fill(device_config_t *config);
 void demo_runtime_fill(const device_config_t *config, app_runtime_state_t *runtime);
 void stubs_set_demo(bool demo);
+void connectivity_current_ssid(char *out, size_t out_size);

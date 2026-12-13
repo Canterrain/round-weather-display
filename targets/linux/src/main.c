@@ -29,6 +29,7 @@
 #include "radio_stations.h"
 
 #include "platform.h"
+#include "weather_service.h"
 
 static const char *TAG = "main";
 
@@ -39,7 +40,7 @@ static bool s_redraw;
 static bool s_shut_down;
 
 static device_config_t s_config;
-static bool s_demo = true;
+static bool s_demo = false;
 static bool s_popup_visible;
 
 static int s_pointer_x = RWD_SCREEN_SIZE / 2, s_pointer_y = RWD_SCREEN_SIZE / 2;
@@ -122,11 +123,7 @@ static void heartbeat_cb(lv_timer_t *timer)
   if (s_demo) {
     demo_runtime_fill(&s_config, &runtime);
   } else {
-    memset(&runtime, 0, sizeof(runtime));
-    runtime.wifi_configured = s_config.wifi_ready;
-    runtime.wifi_connected = connectivity_is_wifi_connected();
-    runtime.time_synced = connectivity_is_time_valid();
-    snprintf(runtime.weather_status, sizeof(runtime.weather_status), "Weather comes in step 2");
+    weather_service_snapshot(&runtime);
   }
   message_service_get_snapshot(s_config.device_id, &runtime.message,
                                &runtime.unread_message_count, &runtime.has_important_message);
@@ -156,7 +153,7 @@ static void usage(const char *argv0)
     "                      real 800x800 round screen with drm)\n"
     "  --scale X           size of the clock on screen; 1 = one pixel per pixel,\n"
     "                      0.5 = half size (to match the real 8.6 cm round screen)\n"
-    "  --no-demo           no made-up weather and message (screens show 'waiting')\n"
+    "  --demo              made-up weather and a message instead of Open-Meteo\n"
     "  --data-dir DIR      where settings are kept (default ~/.local/share/round-weather-clock)\n"
     "  --snapshot FILE     save a screenshot (.bmp) after --snapshot-after ms and quit\n"
     "  --snapshot-after MS default 3000\n"
@@ -207,7 +204,7 @@ int main(int argc, char **argv)
     { "sim", no_argument, NULL, 'm' },
     { "no-sim", no_argument, NULL, 'M' },
     { "scale", required_argument, NULL, 's' },
-    { "no-demo", no_argument, NULL, 'D' },
+    { "demo", no_argument, NULL, 'D' },
     { "data-dir", required_argument, NULL, 'd' },
     { "snapshot", required_argument, NULL, 'p' },
     { "snapshot-after", required_argument, NULL, 'a' },
@@ -221,7 +218,7 @@ int main(int argc, char **argv)
       case 'm': mask = 1; break;
       case 'M': mask = 0; break;
       case 's': scale = strtof(optarg, NULL); break;
-      case 'D': s_demo = false; break;
+      case 'D': s_demo = true; break;
       case 'd': setenv("RWD_DATA_DIR", optarg, 1); break;
       case 'p': snapshot_path = optarg; break;
       case 'a': snapshot_after_ms = (uint32_t) strtoul(optarg, NULL, 10); break;
@@ -245,6 +242,13 @@ int main(int argc, char **argv)
   ESP_ERROR_CHECK(device_config_load_or_init(&s_config));
   if (s_demo) {
     demo_config_fill(&s_config);
+  } else {
+    /* Linux joins the network itself (step 3 adds Wi-Fi setup through
+     * NetworkManager), so the clock never has to ask for a Wi-Fi profile. */
+    s_config.wifi_ready = true;
+    if (s_config.wifi_ssid[0] == '\0') {
+      connectivity_current_ssid(s_config.wifi_ssid, sizeof(s_config.wifi_ssid));
+    }
   }
   stubs_set_demo(s_demo);
   i18n_set_language_code(s_config.language);
@@ -268,6 +272,10 @@ int main(int argc, char **argv)
   s_indev = lv_indev_create();
   lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(s_indev, pointer_read_cb);
+
+  if (!s_demo) {
+    weather_service_start(&s_config);
+  }
 
   bsp_display_lock(0);
   ESP_ERROR_CHECK(app_ui_show_boot_screen(&s_config, true));
