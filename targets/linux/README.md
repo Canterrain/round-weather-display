@@ -30,8 +30,8 @@ cmake --build build -j4
 
 The first build takes a while (the clock images are large C files). Build on a
 Pi 5 or a PC rather than a Pi Zero 2 W; the arm64 program from a Pi 5 runs on
-a Zero 2 W with the same OS. Without a desktop the SDL part isn't needed:
-`cmake -S . -B build -DRWD_WITH_SDL=OFF` (then `libsdl2-dev` isn't needed either).
+a Zero 2 W with the same OS. Without a desktop the SDL part isn't needed: leave out `libsdl2-dev` and the
+build skips the window backend by itself (or pass `-DRWD_WITH_SDL=OFF`).
 
 ## Run
 

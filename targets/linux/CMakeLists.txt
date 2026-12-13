@@ -87,8 +87,14 @@ set(LINUX_SOURCES
 
 if(RWD_WITH_SDL)
   find_package(PkgConfig REQUIRED)
-  pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
-  list(APPEND LINUX_SOURCES src/backend_sdl.c)
+  pkg_check_modules(SDL2 IMPORTED_TARGET sdl2)
+  if(SDL2_FOUND)
+    list(APPEND LINUX_SOURCES src/backend_sdl.c)
+  else()
+    # Fine on Pi OS Lite: there is no desktop to open a window on anyway.
+    message(WARNING "SDL2 not found (apt install libsdl2-dev): building without the window backend, drm only")
+    set(RWD_WITH_SDL OFF)
+  endif()
 endif()
 if(RWD_WITH_DRM)
   find_package(PkgConfig REQUIRED)
