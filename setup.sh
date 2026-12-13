@@ -5,8 +5,9 @@ set -euo pipefail
 # Round Weather Clock -- installer for Raspberry Pi
 #
 # Installs the clock (targets/linux: the same clock as the ESP32-P4 version)
-# on Raspberry Pi OS 64-bit, Lite or Desktop (Bookworm or Trixie), and starts
-# it at every boot. Run it on the Pi itself, in a terminal or over SSH:
+# on Raspberry Pi OS 64-bit, Lite or Desktop (Trixie or Bookworm; it checks
+# which one and warns about 32-bit or older versions), and starts it at every
+# boot. Run it on the Pi itself, in a terminal or over SSH:
 #
 #   bash setup.sh            install or update
 #   bash setup.sh --uninstall
@@ -54,9 +55,72 @@ echo "---------------------------------------"
 echo " Round Weather Clock setup"
 echo "---------------------------------------"
 
+# -----------------------------------------------------------------------------
+# Which system is this? Supported: Raspberry Pi OS 64-bit, Bookworm or Trixie
+# (other Debian-based 64-bit systems usually work too).
+# -----------------------------------------------------------------------------
+OS_ID="unknown"; OS_CODENAME="unknown"; OS_NAME="unknown"
+OS_RELEASE_FILE="${RWD_OS_RELEASE:-/etc/os-release}"   # override only for testing
+if [[ -r "$OS_RELEASE_FILE" ]]; then
+  # shellcheck disable=SC1090
+  . "$OS_RELEASE_FILE"
+  OS_ID="${ID:-unknown}"
+  OS_CODENAME="${VERSION_CODENAME:-unknown}"
+  OS_NAME="${PRETTY_NAME:-unknown}"
+fi
 ARCH="$(uname -m)"
-if [[ "$ARCH" != "aarch64" ]]; then
-  echo "WARNING: this is $ARCH. The clock is tested on 64-bit Raspberry Pi OS (aarch64)."
+MODEL="$( { tr -d '\0' < /proc/device-tree/model; } 2>/dev/null || echo "unknown")"
+
+echo "System:  $OS_NAME ($ARCH)"
+echo "Board:   $MODEL"
+
+ask_continue() {
+  read -r -p "Continue anyway? [y/N]: " answer
+  [[ "${answer:-n}" =~ ^[Yy] ]] || exit 1
+}
+
+case "$ARCH" in
+  aarch64)
+    ;;
+  armv6l|armv7l|armhf)
+    echo ""
+    echo "This is the 32-bit version of the OS ($ARCH). The clock is made for 64-bit."
+    echo "Write the card again with Raspberry Pi Imager: Raspberry Pi OS (other) ->"
+    echo "Raspberry Pi OS Lite (64-bit). Every Pi from the Zero 2 W on runs 64-bit."
+    ask_continue
+    ;;
+  *)
+    echo ""
+    echo "This is not a Raspberry Pi ($ARCH). The installer is made for the Pi;"
+    echo "on a PC, build by hand instead (see targets/linux/README.md)."
+    ask_continue
+    ;;
+esac
+
+case "$OS_CODENAME" in
+  trixie)
+    ;;
+  bookworm)
+    echo "Note: Bookworm is the previous Raspberry Pi OS ('Legacy' in Imager)."
+    echo "      The clock works on it; Trixie is the current version."
+    ;;
+  bullseye|buster|stretch)
+    echo ""
+    echo "$OS_NAME is too old for the clock (it needs Bookworm or newer)."
+    echo "Write the card again with Raspberry Pi Imager: Raspberry Pi OS Lite (64-bit)."
+    exit 1
+    ;;
+  *)
+    echo ""
+    echo "This system ($OS_NAME) is not tested. Raspberry Pi OS Lite 64-bit"
+    echo "(Trixie or Bookworm) is; other Debian-based systems usually work."
+    ask_continue
+    ;;
+esac
+
+if ! command -v apt-get >/dev/null 2>&1; then
+  echo "This installer needs apt-get (Debian / Raspberry Pi OS)."
+  exit 1
 fi
 
 # -----------------------------------------------------------------------------
@@ -191,6 +255,7 @@ echo "---------------------------------------"
 echo " Setup complete!"
 echo "---------------------------------------"
 echo "Installed to:   $TARGET_DIR"
+echo "System:         $OS_NAME ($ARCH)"
 echo "Branch:         $REPO_BRANCH"
 echo "Screen turned:  $ROTATE degrees"
 echo "Web page:       http://${HOST}.local/"
