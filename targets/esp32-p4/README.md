@@ -137,4 +137,4 @@ Keep DMA `min` comfortably above ~15-20 KB. The weather client logs why a fetch 
 ## Notes
 
 - The project is set up to use the Waveshare `XC` BSP with the `3.4C` round display as the intended default.
-- Screen layout constants are derived from the Pi reference (`targets/pi/public/style.css` and `targets/pi/public/renderer/clock.js`) to keep both targets visually matched.
+- Screen layout constants were derived from the former Electron Pi version, which this UI replaces; the Raspberry Pi now runs this same UI (`targets/linux`).

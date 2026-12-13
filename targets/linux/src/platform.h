@@ -35,6 +35,10 @@ typedef struct {
   int dst_size;      /* canvas size on the output */
 } round_layout_t;
 
+/* Turns the picture (and the touch/mouse input with it) by 0/90/180/270 degrees
+ * clockwise: the round Waveshare HDMI screen is mounted turned by 90. */
+void round_set_rotation(int degrees);
+int round_get_rotation(void);
 void round_layout_init(round_layout_t *layout, bool mask, float scale, int out_w, int out_h);
 /* Draws the clock frame `fb` (800x800 XRGB8888) onto `out` (XRGB8888, stride
  * in pixels) using `layout`; `brightness` 0..100 dims only the screen part. */

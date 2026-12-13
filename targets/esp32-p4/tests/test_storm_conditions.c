@@ -1,5 +1,5 @@
 /* Runs shared/test-data/storm-conditions-cases.json -- the exact fixtures
- * targets/pi/scripts/validate-storm-conditions.js is tested against --
+ * shared/scripts/validate-storm-conditions.js is tested against --
  * through the ESP32-P4 target's C port (main/storm_conditions.c).
  *
  * The C result is converted back into the same JSON shape the JS returns,

@@ -6,7 +6,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Electron / build outputs
+# Build outputs
 dist/
 out/
 release/
@@ -19,9 +19,6 @@ build/
 *.bak
 
 # Local config / secrets
-targets/pi/config*.json
-!shared/spec/config.example.json
-targets/pi/messages.json
 
 # User-provided background overrides
 shared/assets/background.jpg

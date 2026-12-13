@@ -19,6 +19,14 @@ Runs the **ESP32-P4 clock UI** on Linux: the same `app_ui*.c` sources from
 > the web page (Messages / Settings / Radio), messaging between clocks, the
 > alarm (beep or radio) and internet radio.
 
+## Install on a Raspberry Pi
+
+`setup.sh` in the repository root does everything below and starts the clock
+at boot as the systemd service `round-weather-clock` (with port 80 allowed and
+Wi-Fi rights for the clock user). Logs: `journalctl -u round-weather-clock -f`.
+Stop the service before running the clock by hand:
+`sudo systemctl stop round-weather-clock`.
+
 ## Build
 
 Needs the same LVGL (9.6.0) as the ESP32 build; CMake downloads it and cJSON
@@ -48,6 +56,7 @@ build skips the window backend by itself (or pass `-DRWD_WITH_SDL=OFF`).
 
 | Option | |
 |---|---|
+| `--rotate DEG` | Turn the picture (and touch) 0/90/180/270 degrees clockwise. The round Waveshare HDMI screen needs `90`. |
 | `--sim` / `--no-sim` | Round simulation on/off: the picture is cut round and gets a bezel ring, so you see the real proportions on a square screen. Default on, except with drm on the real 800×800 round screen. |
 | `--scale X` | Size on screen. `1` = one screen pixel per clock pixel (fits a 1080p monitor). For true size, measure the circle and scale to the real panel (about 8.6 cm across). |
 | `--demo` | Made-up weather and a demo message instead of Open-Meteo (no internet needed). |

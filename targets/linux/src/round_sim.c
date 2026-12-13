@@ -11,6 +11,7 @@
 #define SIM_BORDER 36
 #define BG_COLOR   0x000000u
 
+static int s_rotation;              /* 0, 90, 180 or 270 degrees clockwise */
 static int s_mask_canvas;          /* canvas size the tables below were made for */
 static uint8_t *s_inner_alpha;     /* 255 = screen, 0 = bezel/background */
 static uint32_t *s_outer_color;    /* bezel or background colour */
@@ -70,6 +71,32 @@ static void build_mask(int border)
       float ring_cov = clamp01(r_ring - d + 0.5f);
       s_outer_color[i] = mix(BG_COLOR, bezel, (unsigned) lroundf(255.0f * ring_cov));
     }
+  }
+}
+
+void round_set_rotation(int degrees)
+{
+  degrees %= 360;
+  if (degrees < 0) degrees += 360;
+  s_rotation = (degrees / 90) * 90;
+}
+
+int round_get_rotation(void)
+{
+  return s_rotation;
+}
+
+/* Shown position -> clock (frame buffer) position, for the current rotation.
+ * The same map serves drawing (which clock pixel is shown here) and input
+ * (which clock pixel was touched here). */
+static inline void rotate_point(int x, int y, int *fx, int *fy)
+{
+  const int n = RWD_SCREEN_SIZE - 1;
+  switch (s_rotation) {
+    case 90:  *fx = y;     *fy = n - x; break;
+    case 180: *fx = n - x; *fy = n - y; break;
+    case 270: *fx = n - y; *fy = x;     break;
+    default:  *fx = x;     *fy = y;     break;
   }
 }
 
@@ -134,7 +161,8 @@ void round_compose(const round_layout_t *layout, const uint32_t *fb, int brightn
     }
     int cy = xmap[oy];
     uint32_t *row = out + (size_t) ty * out_stride;
-    const uint32_t *fb_row = (cy >= border && cy < border + RWD_SCREEN_SIZE)
+    const bool on_screen_row = cy >= border && cy < border + RWD_SCREEN_SIZE;
+    const uint32_t *fb_row = (on_screen_row && s_rotation == 0)
       ? fb + (size_t) (cy - border) * RWD_SCREEN_SIZE : NULL;
 
     for (int ox = 0; ox < size; ++ox) {
@@ -143,17 +171,27 @@ void round_compose(const round_layout_t *layout, const uint32_t *fb, int brightn
         continue;
       }
       int cx = xmap[ox];
+      uint32_t src;
+      if (fb_row != NULL) {
+        src = (cx >= border && cx < border + RWD_SCREEN_SIZE) ? fb_row[cx - border] : 0;
+      } else if (on_screen_row && cx >= border && cx < border + RWD_SCREEN_SIZE) {
+        int fx, fy;
+        rotate_point(cx - border, cy - border, &fx, &fy);
+        src = fb[(size_t) fy * RWD_SCREEN_SIZE + fx];
+      } else {
+        src = 0;
+      }
       if (!layout->mask) {
-        row[tx] = dim(fb_row[cx], mul);
+        row[tx] = dim(src, mul);
         continue;
       }
       size_t mi = (size_t) cy * canvas + cx;
       unsigned a = s_inner_alpha[mi];
-      if (a == 0 || fb_row == NULL) {
+      if (a == 0 || !on_screen_row) {
         row[tx] = s_outer_color[mi];
         continue;
       }
-      uint32_t px = dim(fb_row[cx - border], mul);
+      uint32_t px = dim(src, mul);
       row[tx] = a == 255 ? px : mix(s_outer_color[mi], px, a);
     }
   }
@@ -166,8 +204,9 @@ bool round_output_to_clock(const round_layout_t *layout, int ox, int oy, int *cx
   bool inside = fx >= -layout->border && fy >= -layout->border
     && fx < RWD_SCREEN_SIZE + layout->border && fy < RWD_SCREEN_SIZE + layout->border;
   int x = (int) floorf(fx), y = (int) floorf(fy);
-  *cx = x < 0 ? 0 : (x >= RWD_SCREEN_SIZE ? RWD_SCREEN_SIZE - 1 : x);
-  *cy = y < 0 ? 0 : (y >= RWD_SCREEN_SIZE ? RWD_SCREEN_SIZE - 1 : y);
+  x = x < 0 ? 0 : (x >= RWD_SCREEN_SIZE ? RWD_SCREEN_SIZE - 1 : x);
+  y = y < 0 ? 0 : (y >= RWD_SCREEN_SIZE ? RWD_SCREEN_SIZE - 1 : y);
+  rotate_point(x, y, cx, cy);
   return inside;
 }
 

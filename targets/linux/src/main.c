@@ -157,6 +157,8 @@ static void usage(const char *argv0)
     "                      real 800x800 round screen with drm)\n"
     "  --scale X           size of the clock on screen; 1 = one pixel per pixel,\n"
     "                      0.5 = half size (to match the real 8.6 cm round screen)\n"
+    "  --rotate DEG        turn the picture 0, 90, 180 or 270 degrees clockwise\n"
+    "                      (the round Waveshare HDMI screen needs 90)\n"
     "  --demo              made-up weather and a message instead of Open-Meteo\n"
     "  --audio DEVICE      ALSA device for alarm and radio, e.g. plughw:CARD=Device,DEV=0\n"
     "                      (default: the first USB sound card, else 'default')\n"
@@ -164,6 +166,7 @@ static void usage(const char *argv0)
     "  --snapshot FILE     save a screenshot (.bmp) after --snapshot-after ms and quit\n"
     "  --snapshot-after MS default 3000\n"
     "  -v                  more logging\n"
+    "  --version           print the version\n"
     "In the sdl window: + / - resize, S screenshot, Q or Esc quit.\n",
     argv0);
 }
@@ -211,11 +214,13 @@ int main(int argc, char **argv)
     { "no-sim", no_argument, NULL, 'M' },
     { "scale", required_argument, NULL, 's' },
     { "demo", no_argument, NULL, 'D' },
+    { "rotate", required_argument, NULL, 'r' },
     { "data-dir", required_argument, NULL, 'd' },
     { "audio", required_argument, NULL, 'A' },
     { "snapshot", required_argument, NULL, 'p' },
     { "snapshot-after", required_argument, NULL, 'a' },
     { "help", no_argument, NULL, 'h' },
+    { "version", no_argument, NULL, 'V' },
     { 0, 0, 0, 0 },
   };
   int opt;
@@ -226,12 +231,14 @@ int main(int argc, char **argv)
       case 'M': mask = 0; break;
       case 's': scale = strtof(optarg, NULL); break;
       case 'D': s_demo = true; break;
+      case 'r': round_set_rotation(atoi(optarg)); break;
       case 'd': setenv("RWD_DATA_DIR", optarg, 1); break;
       case 'A': audio_beep_linux_set_device(optarg); break;
       case 'p': snapshot_path = optarg; break;
       case 'a': snapshot_after_ms = (uint32_t) strtoul(optarg, NULL, 10); break;
       case 'v': platform_set_log_level('D'); break;
       case 'h': usage(argv[0]); return 0;
+      case 'V': printf("round-weather-clock %s\n", RWD_VERSION); return 0;
       default: usage(argv[0]); return 2;
     }
   }
@@ -304,7 +311,7 @@ int main(int argc, char **argv)
   lv_timer_create(heartbeat_cb, 1000, NULL);
   bsp_display_unlock();
   bsp_display_backlight_on();
-  ESP_LOGI(TAG, "Clock running (%s%s)", s_backend->name, s_demo ? ", demo data" : "");
+  ESP_LOGI(TAG, "Clock %s running (%s%s)", RWD_VERSION, s_backend->name, s_demo ? ", demo data" : "");
 
   uint32_t start_ms = platform_millis();
   while (!s_quit) {

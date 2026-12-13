@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(round_weather_display_linux C ASM)
+project(round_weather_display_linux VERSION 1.2.0 LANGUAGES C ASM)
 
 # -----------------------------------------------------------------------------
 # Linux target: runs the ESP32-P4 clock UI (targets/esp32-p4/main) unchanged on
@@ -134,6 +134,7 @@ target_include_directories(round-weather-clock PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
   ${ESP_MAIN})
 target_link_libraries(round-weather-clock PRIVATE rwd_assets lvgl cjson CURL::libcurl ALSA::ALSA pthread m)
+target_compile_definitions(round-weather-clock PRIVATE RWD_VERSION="${PROJECT_VERSION}")
 # The shared UI still uses some LVGL calls that 9.6 marks deprecated (same on the ESP32).
 set_source_files_properties(${SHARED_UI_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
 if(RWD_WITH_SDL)
