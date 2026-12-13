@@ -122,6 +122,17 @@ static bool open_card(void)
       drmModeFreeResources(res);
     }
     if (s_crtc_id) {
+      /* Keep the mode the console already uses when there is one: that is the
+       * one picked with video=... in /boot/firmware/cmdline.txt. */
+      drmModeCrtc *crtc = drmModeGetCrtc(fd, s_crtc_id);
+      if (crtc != NULL) {
+        if (crtc->mode_valid && crtc->mode.hdisplay > 0) {
+          s_mode = crtc->mode;
+          fprintf(stderr, "DRM: using the current mode %ux%u@%u\n", s_mode.hdisplay,
+                  s_mode.vdisplay, s_mode.vrefresh);
+        }
+        drmModeFreeCrtc(crtc);
+      }
       s_fd = fd;
       return true;
     }
